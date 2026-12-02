@@ -44,6 +44,9 @@ create table if not exists public.gl_items (
   created_at timestamptz not null default now()
 );
 
+-- Items that share a group_id are "either/or": the owner only wants one of them.
+alter table public.gl_items add column if not exists group_id text;
+
 -- A photo is either an https link or a small uploaded picture stored as a data URL.
 alter table public.gl_items drop constraint if exists gl_items_image_url_check;
 alter table public.gl_items add constraint gl_items_image_url_check check (
@@ -122,7 +125,7 @@ returns jsonb language sql security definer set search_path = public stable as $
                 order by sort, name) from gl_lists), '[]'::jsonb),
     'items', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'list_id', i.list_id, 'title', i.title,
                 'url', i.url, 'image_url', i.image_url, 'price', i.price, 'was_price', i.was_price,
-                'sale_ends', i.sale_ends, 'note', i.note,
+                'sale_ends', i.sale_ends, 'note', i.note, 'group_id', i.group_id,
                 'claim', case when c.item_id is null then null
                          else jsonb_build_object('name', c.name, 'note', c.note) end)
                 order by i.sort, i.created_at)
@@ -134,6 +137,11 @@ create or replace function public.gl_claim(p_item text, p_name text, p_note text
 returns boolean language plpgsql security definer set search_path = public as $$
 begin
   if p_token is null or char_length(p_token) < 16 then return false; end if;
+  -- In an either/or group, only one option can be bought.
+  if exists (select 1 from gl_items i
+             join gl_items s on s.group_id = i.group_id and s.id <> i.id
+             join gl_claims c on c.item_id = s.id
+             where i.id = p_item and i.group_id is not null) then return false; end if;
   insert into gl_claims (item_id, name, note, token)
   values (p_item, nullif(left(btrim(coalesce(p_name, '')), 60), ''),
           nullif(left(btrim(coalesce(p_note, '')), 200), ''), p_token)
@@ -232,6 +240,9 @@ declare
   v_list text := p_item->>'list_id';
   v_old text;
   v text;
+  v_with text := nullif(p_item->>'group_with', '');   -- id of an item to link with as either/or
+  v_with_list text;
+  v_group text;
 begin
   v := gl__can_edit(v_list, p_auth);
   if v <> 'ok' then return v; end if;
@@ -242,14 +253,26 @@ begin
   end if;
   if v_old is null and (select count(*) from gl_items where list_id = v_list) >= 100 then return 'full'; end if;
 
-  insert into gl_items (id, list_id, title, url, image_url, price, was_price, sale_ends, note, sort)
+  if v_with is not null and v_with <> v_id then
+    select group_id, list_id into v_group, v_with_list from gl_items where id = v_with;
+    if v_with_list is distinct from v_list then return 'invalid'; end if;
+    if v_group is null then
+      v_group := 'g-' || substr(md5(random()::text || clock_timestamp()::text), 1, 12);
+      update gl_items set group_id = v_group where id = v_with;
+    end if;
+  end if;
+
+  insert into gl_items (id, list_id, title, url, image_url, price, was_price, sale_ends, note, group_id, sort)
   values (v_id, v_list, btrim(p_item->>'title'), nullif(btrim(p_item->>'url'), ''),
           nullif(btrim(p_item->>'image_url'), ''), (p_item->>'price')::numeric, (p_item->>'was_price')::numeric,
-          (p_item->>'sale_ends')::date, nullif(btrim(p_item->>'note'), ''),
+          (p_item->>'sale_ends')::date, nullif(btrim(p_item->>'note'), ''), v_group,
           coalesce((select max(sort) + 1 from gl_items where list_id = v_list), 0))
   on conflict (id) do update set list_id = excluded.list_id, title = excluded.title, url = excluded.url,
     image_url = excluded.image_url, price = excluded.price, was_price = excluded.was_price,
-    sale_ends = excluded.sale_ends, note = excluded.note;
+    sale_ends = excluded.sale_ends, note = excluded.note, group_id = excluded.group_id;
+  -- A group needs at least two items.
+  update gl_items set group_id = null where group_id in
+    (select group_id from gl_items where group_id is not null group by group_id having count(*) < 2);
   return 'ok';
 exception when others then return 'invalid';
 end $$;
@@ -261,6 +284,8 @@ begin
   v := gl__can_edit((select list_id from gl_items where id = p_id), p_auth);
   if v <> 'ok' then return v; end if;
   delete from gl_items where id = p_id;
+  update gl_items set group_id = null where group_id in
+    (select group_id from gl_items where group_id is not null group by group_id having count(*) < 2);
   return 'ok';
 end $$;
 

@@ -162,10 +162,10 @@
     };
   }
 
-  const DEMO_KEY = 'gl-demo-v1';
+  const DEMO_KEY = 'gl-demo-v2';
   function demoSeed() {
-    const item = (id, list, title, price, was, ends, note, claim) =>
-      ({ id, list_id: list, title, url: 'https://example.com/', image_url: null, price, was_price: was, sale_ends: ends, note, claim: claim || null });
+    const item = (id, list, title, price, was, ends, note, claim, group) =>
+      ({ id, list_id: list, title, url: 'https://example.com/', image_url: null, price, was_price: was, sale_ends: ends, note, claim: claim || null, group_id: group || null });
     return {
       settings: { title: 'Holiday gift lists', currency: '$', smart_fill: true, admin: '1234' },
       people: [{ id: 'alex', name: 'Alex', pin: null }, { id: 'sam', name: 'Sam', pin: null }],
@@ -180,7 +180,8 @@
         item('d3', 'alex', 'Meat thermometer', 52, null, null, '2-probe', null),
         item('d4', 'alex', 'Corduroy baseball cap', 39, null, null, null, { name: 'Aunt Linda', note: 'Got the black one', token: 'someone-else' }),
         item('d5', 'sam', 'Watercolor workbook', 24, null, null, 'Garden or fruit edition', null),
-        item('d6', 'sam', 'Running shoes', 110, 145, todayISO(2), 'Size 8.5, wide', null),
+        item('d6', 'sam', 'Running shoes', 110, 145, todayISO(2), 'Size 8.5, wide', null, 'g-shoes'),
+        item('d10', 'sam', 'Trail walking shoes', 95, null, null, 'Size 8.5, wide', null, 'g-shoes'),
         item('d7', 'sam', 'Stoneware cookie jar', 42, 60, null, null, { name: null, note: null, token: 'someone-else' }),
         item('d8', 'both', 'Cast iron Dutch oven', 85, null, null, '5.5 quart, any color', null),
         item('d9', 'both', 'Board game for two', 35, null, null, null, null)
@@ -198,6 +199,10 @@
       if (!person.pin) return 'unset';
       return person.pin === auth.pin ? 'ok' : 'bad';
     };
+    // A group needs at least two items; anything left alone goes back to being a normal item.
+    const tidyGroups = (d) => {
+      d.items.forEach((i) => { if (i.group_id && d.items.filter((o) => o.group_id === i.group_id).length < 2) i.group_id = null; });
+    };
     const api = {
       getState() {
         const d = load();
@@ -211,6 +216,7 @@
       claim(itemId, name, note, token) {
         const d = load(); const it = d.items.find((i) => i.id === itemId);
         if (!it || it.claim) return false;
+        if (it.group_id && d.items.some((o) => o.group_id === it.group_id && o.claim)) return false;
         it.claim = { name: name || null, note: note || null, token }; save(d); return true;
       },
       unclaim(itemId, token) {
@@ -253,17 +259,22 @@
         const d = load();
         const status = canEdit(d, item.list_id, auth);
         if (status !== 'ok') return status;
+        const record = Object.assign({}, item); delete record.group_with;
+        record.group_id = null;
+        const partner = d.items.find((i) => i.id === item.group_with && i.id !== item.id);
+        if (item.group_with && (!partner || partner.list_id !== item.list_id)) return 'invalid';
+        if (partner) { partner.group_id = partner.group_id || newId('g'); record.group_id = partner.group_id; }
         const existing = d.items.find((i) => i.id === item.id);
-        if (existing) Object.assign(existing, item);
-        else d.items.push(Object.assign({ claim: null }, item));
-        save(d); return 'ok';
+        if (existing) Object.assign(existing, record);
+        else d.items.push(Object.assign({ claim: null }, record));
+        tidyGroups(d); save(d); return 'ok';
       },
       itemDelete(auth, id) {
         const d = load(); const it = d.items.find((i) => i.id === id);
         if (!it) return 'ok';
         const status = canEdit(d, it.list_id, auth);
         if (status !== 'ok') return status;
-        d.items = d.items.filter((i) => i.id !== id); save(d); return 'ok';
+        d.items = d.items.filter((i) => i.id !== id); tidyGroups(d); save(d); return 'ok';
       },
       itemMove(auth, id, dir) {
         const d = load(); const it = d.items.find((i) => i.id === id);
@@ -391,7 +402,7 @@
       const ok = await guard(S.store.claim(item.id, n, note.value.trim(), token));
       if (ok === null) return;
       if (ok) { const t = tokens(); t[item.id] = token; LS.set('gl-tokens', t); }
-      else toast('Someone else just marked that one as bought.');
+      else toast('Someone else just bought that one, or another option from the same group.');
       closeModal(); await refresh(); render();
     };
     openModal('Mark as bought',
@@ -477,6 +488,25 @@
     const ends = h('input', { id: 'f-ends', type: 'date', value: it.sale_ends || '' });
     const note = h('input', { id: 'f-note', type: 'text', maxlength: '300', value: it.note || '' });
     const listSel = h('select', { id: 'f-list' }, editable.map((l) => h('option', { value: l.id, selected: l.id === (it.list_id || list.id) }, l.name)));
+    const groupSel = h('select', { id: 'f-group' });
+    const groupField = h('div', { class: 'field' }, h('label', { for: 'f-group' }, 'Either/or (optional)'), groupSel,
+      h('div', { class: 'small muted' }, 'Link this with another item when you only want one of them.'));
+    // Options: one per ungrouped item, and one per existing group, in the chosen list.
+    const drawGroups = () => {
+      const others = S.data.items.filter((i) => i.list_id === listSel.value && i.id !== it.id);
+      const seen = new Set(); const options = [];
+      others.forEach((i) => {
+        if (i.group_id && seen.has(i.group_id)) return;
+        if (i.group_id) seen.add(i.group_id);
+        const names = i.group_id ? others.filter((o) => o.group_id === i.group_id).map((o) => o.title) : [i.title];
+        options.push({ id: i.id, group: i.group_id, label: 'Only one of this or: ' + names.join(' or ') });
+      });
+      groupSel.textContent = '';
+      groupSel.append(h('option', { value: '' }, 'No, I want this on its own'),
+        ...options.map((o) => h('option', { value: o.id, selected: !!it.group_id && o.group === it.group_id && listSel.value === it.list_id }, o.label)));
+      groupField.hidden = options.length === 0;
+    };
+    listSel.addEventListener('change', drawGroups);
     const status = h('div', { role: 'status' });
     const photoBox = h('div');
     const off = h('div', { class: 'row small', style: 'color:var(--amber-dark)' });
@@ -563,7 +593,8 @@
       if (w != null && (p == null || w <= p)) w = null;
       const record = {
         id: it.id || newId('i'), list_id: target.id, title: t, url, image_url: imageUrl,
-        price: p, was_price: w, sale_ends: w != null && ends.value ? ends.value : null, note: note.value.trim() || null
+        price: p, was_price: w, sale_ends: w != null && ends.value ? ends.value : null, note: note.value.trim() || null,
+        group_with: groupSel.value || null
       };
       const result = await guard(S.store.itemSave(authFor(target), record));
       if (result === null) return;
@@ -571,7 +602,7 @@
       closeModal(); await refresh(); render();
     };
 
-    drawPhoto(); drawOff(); drawFillInfo();
+    drawPhoto(); drawOff(); drawFillInfo(); drawGroups();
     const smart = S.data.settings.smart_fill;
     openModal(existing ? 'Edit item' : 'Add an item',
       h('div', { class: 'row between' }, h('h2', null, existing ? 'Edit item' : 'Add an item'),
@@ -587,6 +618,7 @@
       h('div', { class: 'field' }, h('label', { for: 'f-note' }, 'Size, color or notes'), note),
       photoBox,
       editable.length > 1 ? h('div', { class: 'field' }, h('label', { for: 'f-list' }, 'List'), listSel) : null,
+      groupField,
       err,
       h('button', { class: 'btn primary big', type: 'button', onclick: save }, 'Save item'));
   }
@@ -627,8 +659,10 @@
     return h('div', { class: 'strip sale' }, icon('clock'), 'Sale ends ' + shortDate(item.sale_ends) + ' · ' + days + ' days left');
   }
 
-  function itemCard(item, list, hideClaims, editing) {
+  // siblingBought: another option in this item's either/or group has been bought.
+  function itemCard(item, list, hideClaims, editing, siblingBought) {
     const claim = hideClaims ? null : item.claim;
+    const covered = !hideClaims && !claim && siblingBought;
     const mine = !!tokens()[item.id];
     const onSale = item.price != null && item.was_price != null && Number(item.was_price) > Number(item.price);
     const saleOver = onSale && item.sale_ends && daysUntil(item.sale_ends) < 0;
@@ -642,7 +676,7 @@
     const auth = authFor(list);
     const act = async (promise) => { const r = await guard(promise); if (r === null) return; if (r !== 'ok') fail(r); await refresh(); render(); };
 
-    return h('div', { class: 'card item' + (claim ? ' bought' : '') },
+    return h('div', { class: 'card item' + (claim || covered ? ' bought' : '') },
       h('div', { class: 'item-top' },
         h('div', { class: 'item-text grow' },
           h('div', { class: 'item-title' }, item.title),
@@ -650,9 +684,10 @@
           item.price != null ? h('div', { class: 'price-row' },
             h('span', { class: 'price' }, money(item.price)),
             onSale ? h('span', { class: 'was' }, money(item.was_price)) : null,
-            onSale && !saleOver && !claim ? h('span', { class: 'badge' }, Math.round((item.was_price - item.price) / item.was_price * 100) + '% off') : null) : null),
+            onSale && !saleOver && !claim && !covered ? h('span', { class: 'badge' }, Math.round((item.was_price - item.price) / item.was_price * 100) + '% off') : null) : null),
         photo),
-      claim ? null : saleStrip(item),
+      claim || covered ? null : saleStrip(item),
+      covered ? h('div', { class: 'strip bought' }, icon('check'), h('span', null, 'No longer needed: another option was bought')) : null,
       claim ? h('div', { class: 'strip bought' }, icon('check'),
         h('span', { class: 'grow' }, claim.name ? 'Bought by ' + claim.name : 'Bought',
           claim.note ? h('span', { class: 'rest' }, ' · ' + claim.note) : null),
@@ -672,7 +707,7 @@
           b.dataset.sure = '1'; b.textContent = 'Tap again to delete';
           setTimeout(() => { delete b.dataset.sure; b.textContent = 'Delete'; }, 3000);
         } }, 'Delete'))
-      : (!claim && (url || !hideClaims)) ? h('div', { class: 'actions' },
+      : (!claim && !covered && (url || !hideClaims)) ? h('div', { class: 'actions' },
         url ? h('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'View item') : null,
         !hideClaims ? h('button', { class: 'btn primary', type: 'button', onclick: () => buyDialog(item, list) }, "I'm buying this") : null) : null);
   }
@@ -701,6 +736,25 @@
     return row;
   }
 
+  // Items in an either/or group are shown together, in the place of the group's first item.
+  function groupedCards(items, list, mine, editing) {
+    const done = new Set(); const out = [];
+    items.forEach((item) => {
+      if (done.has(item.id)) return;
+      const members = item.group_id ? items.filter((i) => i.group_id === item.group_id) : [item];
+      members.forEach((m) => done.add(m.id));
+      if (members.length < 2) { out.push(itemCard(item, list, mine, editing, false)); return; }
+      const anyBought = members.some((m) => m.claim);
+      const parts = [h('div', { class: 'group-head' }, 'Either/or: only one of these ' + members.length + ' is wanted')];
+      members.forEach((m, n) => {
+        if (n) parts.push(h('div', { class: 'or' }, h('span', null, 'OR')));
+        parts.push(itemCard(m, list, mine, editing, anyBought && !m.claim));
+      });
+      out.push(h('div', { class: 'group' }, parts));
+    });
+    return out;
+  }
+
   function listScreen() {
     const list = listById(S.listId);
     const head = h('div', { class: 'stack topbar', style: 'gap:0;padding:0 4px' },
@@ -723,7 +777,7 @@
           h('button', { class: 'btn', type: 'button', onclick: () => { S.editing = false; render(); } }, 'Done'))
         : h('button', { class: 'btn', type: 'button', onclick: () => { if (authFor(list)) { S.editing = true; render(); } else pinDialog(); } },
           icon('lock'), mine ? 'Edit my list' : 'Edit this list')) : null,
-      items.length ? items.map((i) => itemCard(i, list, mine, editing))
+      items.length ? groupedCards(items, list, mine, editing)
         : h('p', { class: 'empty' }, editing ? 'Nothing here yet. Add your first item.' : 'Nothing on this list yet.'),
       h('div', { style: 'text-align:center' },
         h('button', { class: 'linkbtn', type: 'button', onclick: () => (S.adminPass ? openSettings() : adminDialog()) }, icon('lock'), 'Settings (passcode)')));

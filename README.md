@@ -21,6 +21,7 @@ On Cyber Monday 2026, my wife and I wanted to send our Christmas lists to family
 - **No accounts for gift-givers.** Tap "I'm buying this". Adding your name and a note is optional.
 - **Clear prices and sales.** Each item shows the current price, the usual price, the percent off, and when the sale ends ("Sale ends today", "4 days left").
 - **Smart fill (optional).** Paste a product link and the app fills in the name, price, sale and photo for you. If a store blocks the read, the app says which store, so you know the link wasn't the problem.
+- **Either/or groups.** Link two or more items when you only want one of them. They're shown together with an "OR" between them, and once one is bought the others are marked as no longer needed.
 - **Photos.** Smart fill picks up the store's photo when it can. You can also add your own, which the app shrinks to a small picture and saves with the item.
 - **A PIN per person.** Each list owner sets a PIN, and only that PIN (or the admin passcode) can change their list.
 - **Demo mode.** With no database connected, the app runs entirely in the visitor's browser with sample data.
