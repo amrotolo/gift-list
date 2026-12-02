@@ -4,6 +4,8 @@ A shared gift list for families and friends. People post what they'd like, gift-
 
 Nobody needs an account. You share one link.
 
+**[Try the live demo](https://gift-list-demo.vercel.app)**. Changes you make there are saved only in your own browser.
+
 | Who are you? | A list | Add an item | Settings |
 |---|---|---|---|
 | ![Entry screen](docs/entry.png) | ![List screen](docs/list.png) | ![Add item screen](docs/add-item.png) | ![Settings screen](docs/settings.png) |
