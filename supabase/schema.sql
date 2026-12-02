@@ -35,7 +35,7 @@ create table if not exists public.gl_items (
   list_id text not null references public.gl_lists (id) on delete cascade,
   title text not null check (char_length(title) between 1 and 200),
   url text check (url is null or (url ~ '^https://' and char_length(url) <= 2000)),
-  image_url text check (image_url is null or (image_url ~ '^https://' and char_length(image_url) <= 2000)),
+  image_url text,   -- a store's image link, or a small uploaded photo (see the constraint below)
   price numeric(10,2) check (price is null or price >= 0),
   was_price numeric(10,2) check (was_price is null or was_price >= 0),
   sale_ends date,
@@ -43,6 +43,13 @@ create table if not exists public.gl_items (
   sort int not null default 0,
   created_at timestamptz not null default now()
 );
+
+-- A photo is either an https link or a small uploaded picture stored as a data URL.
+alter table public.gl_items drop constraint if exists gl_items_image_url_check;
+alter table public.gl_items add constraint gl_items_image_url_check check (
+  image_url is null
+  or (image_url ~ '^https://' and char_length(image_url) <= 2000)
+  or (image_url ~ '^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$' and char_length(image_url) <= 60000));
 
 create table if not exists public.gl_claims (
   item_id text primary key references public.gl_items (id) on delete cascade,

@@ -96,6 +96,37 @@
     const u = String(url || '').trim();
     return /^https:\/\/\S+$/i.test(u) ? u : null;
   }
+  // A photo is either a link to the store's image or a small picture the owner uploaded.
+  function imageOrNull(src) {
+    const s = String(src || '').trim();
+    return /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s) ? s : httpsOrNull(s);
+  }
+  // Shrinks a chosen photo to a small JPEG so it can be saved alongside the item.
+  function shrinkPhoto(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('unreadable')); };
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        let size = 320, quality = 0.8, out = '';
+        for (let tries = 0; tries < 6; tries++) {
+          const scale = Math.min(1, size / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          out = canvas.toDataURL('image/jpeg', quality);
+          if (out.length <= 55000) return resolve(out);
+          size = Math.round(size * 0.8); quality -= 0.08;
+        }
+        reject(new Error('too big'));
+      };
+      img.src = url;
+    });
+  }
   // "www.amazon.com" -> "Amazon". Used to name the store when it blocks smart fill.
   function storeName(url) {
     try {
@@ -437,7 +468,7 @@
   function itemDialog(existing, list) {
     const editable = S.data.lists.filter((l) => S.adminPass || (ownsList(l) && S.pins[S.viewer]));
     const it = existing || {};
-    let imageUrl = it.image_url || null;
+    let imageUrl = imageOrNull(it.image_url);
 
     const link = h('input', { id: 'f-link', type: 'url', placeholder: 'https://…', value: it.url || '' });
     const title = h('input', { id: 'f-title', type: 'text', maxlength: '200', value: it.title || '' });
@@ -452,14 +483,25 @@
     const err = h('div', { class: 'error', role: 'alert' });
     const fillInfo = h('div', { class: 'small muted' });
 
+    const picker = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': 'Choose a photo' });
+    picker.addEventListener('change', async () => {
+      const file = picker.files && picker.files[0];
+      picker.value = '';
+      if (!file) return;
+      try { imageUrl = await shrinkPhoto(file); drawPhoto(); }
+      catch (e) { toast("That photo couldn't be used. Try a different one."); }
+    });
     const drawPhoto = () => {
       photoBox.textContent = '';
-      if (!imageUrl) return;
+      const choose = h('button', { class: 'btn sm', type: 'button', onclick: () => picker.click() }, imageUrl ? 'Use a different photo' : 'Add a photo');
+      if (!imageUrl) { photoBox.append(h('div', { class: 'field' }, h('div', { class: 'label' }, 'Photo (optional)'), h('div', null, choose)), picker); return; }
+      const uploaded = imageUrl.startsWith('data:');
       const img = h('img', { class: 'photo', src: imageUrl, alt: '', referrerpolicy: 'no-referrer' });
       img.addEventListener('error', () => { imageUrl = null; drawPhoto(); });
       photoBox.append(h('div', { class: 'row' }, img,
-        h('div', { class: 'stack', style: 'gap:6px' }, h('div', { class: 'small muted' }, 'Photo found on the page'),
-          h('button', { class: 'btn sm', type: 'button', onclick: () => { imageUrl = null; drawPhoto(); } }, 'Remove photo'))));
+        h('div', { class: 'stack', style: 'gap:6px' }, h('div', { class: 'small muted' }, uploaded ? 'Your photo' : 'Photo found on the page'),
+          h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px' }, choose,
+            h('button', { class: 'btn sm', type: 'button', onclick: () => { imageUrl = null; drawPhoto(); } }, 'Remove photo')))), picker);
     };
     const drawOff = () => {
       off.textContent = '';
@@ -494,7 +536,7 @@
         was.value = d.was_price != null ? money(d.was_price) : '';
         ends.value = d.sale_ends || '';
         if (d.note) note.value = d.note;
-        imageUrl = httpsOrNull(d.image_url);
+        if (httpsOrNull(d.image_url)) imageUrl = httpsOrNull(d.image_url);
         drawPhoto(); drawOff();
         say('ok', 'Filled in from the link. Check the details, then save.');
         return;
@@ -535,7 +577,7 @@
       h('div', { class: 'row between' }, h('h2', null, existing ? 'Edit item' : 'Add an item'),
         h('button', { class: 'linkbtn', type: 'button', onclick: closeModal }, 'Cancel')),
       h('div', { class: 'field' }, h('label', { for: 'f-link' }, smart ? 'Paste a link to the item' : 'Link to the item (optional)'), link),
-      smart ? fillBtn : null, smart ? fillInfo : null, status, photoBox,
+      smart ? fillBtn : null, smart ? fillInfo : null, status,
       h('div', { class: 'field' }, h('label', { for: 'f-title' }, 'Name'), title),
       h('div', { class: 'grid2' },
         h('div', { class: 'field' }, h('label', { for: 'f-price' }, 'Price now'), price),
@@ -543,6 +585,7 @@
       off,
       h('div', { class: 'field' }, h('label', { for: 'f-ends' }, 'Sale ends (leave blank if unknown)'), ends),
       h('div', { class: 'field' }, h('label', { for: 'f-note' }, 'Size, color or notes'), note),
+      photoBox,
       editable.length > 1 ? h('div', { class: 'field' }, h('label', { for: 'f-list' }, 'List'), listSel) : null,
       err,
       h('button', { class: 'btn primary big', type: 'button', onclick: save }, 'Save item'));
@@ -590,7 +633,7 @@
     const onSale = item.price != null && item.was_price != null && Number(item.was_price) > Number(item.price);
     const saleOver = onSale && item.sale_ends && daysUntil(item.sale_ends) < 0;
     const url = httpsOrNull(item.url);
-    const img = httpsOrNull(item.image_url);
+    const img = imageOrNull(item.image_url);
     let photo = null;
     if (img) {
       photo = h('img', { class: 'photo', src: img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });

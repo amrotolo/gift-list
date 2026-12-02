@@ -21,6 +21,7 @@ On Cyber Monday 2026, my wife and I wanted to send our Christmas lists to family
 - **No accounts for gift-givers.** Tap "I'm buying this". Adding your name and a note is optional.
 - **Clear prices and sales.** Each item shows the current price, the usual price, the percent off, and when the sale ends ("Sale ends today", "4 days left").
 - **Smart fill (optional).** Paste a product link and the app fills in the name, price, sale and photo for you. If a store blocks the read, the app says which store, so you know the link wasn't the problem.
+- **Photos.** Smart fill picks up the store's photo when it can. You can also add your own, which the app shrinks to a small picture and saves with the item.
 - **A PIN per person.** Each list owner sets a PIN, and only that PIN (or the admin passcode) can change their list.
 - **Demo mode.** With no database connected, the app runs entirely in the visitor's browser with sample data.
 
@@ -117,7 +118,7 @@ This app is built for people who trust each other. It keeps surprises from being
 - **Editing is protected for real.** The database tables can't be read or written directly. Every change goes through a database function that checks the admin passcode or the owner's PIN. Passcodes and PINs are stored hashed, and five wrong tries locks that code for 15 minutes.
 - **Undo is tied to the device.** Whoever marks an item as bought can undo it from the same browser. Nobody else can.
 - **No personal data is required.** A gift-giver's name and note are optional, and the app never asks for contact details.
-- **Photos are loaded from the store's website.** If a store removes or blocks a photo, the item simply shows without one.
+- **Photos come from the store's website or from you.** If a store removes or blocks its photo, the item simply shows without one. Photos you upload are shrunk in your browser first and stored in your database.
 
 ## How it's built
 
