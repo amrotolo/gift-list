@@ -1,0 +1,13 @@
+{
+  "name": "gift-list",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A shared gift list where the people with a list never see what has been bought for them.",
+  "license": "MIT",
+  "scripts": {
+    "dev": "node dev-server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

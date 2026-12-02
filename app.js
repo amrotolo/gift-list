@@ -1,0 +1,842 @@
+/* Gift List: a small shared wish-list app.
+ *
+ * - People with a list never see what has been bought for them.
+ * - Gift-givers tick items off without an account.
+ * - Runs in "live" mode against Supabase, or in "demo" mode where everything
+ *   is saved in this browser only. The mode comes from /api/config.
+ */
+(function () {
+  'use strict';
+
+  // ---------- small helpers ----------
+
+  const LS = {
+    get(key, fallback) {
+      try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); } catch (e) { return fallback; }
+    },
+    set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* storage unavailable */ } },
+    del(key) { try { localStorage.removeItem(key); } catch (e) { /* storage unavailable */ } }
+  };
+
+  // Builds a DOM element. Text always goes in as text nodes, never as HTML.
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    for (const k in (props || {})) {
+      const v = props[k];
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'value') el.value = v;
+      else if (k === 'checked' || k === 'disabled' || k === 'selected') el[k] = true;
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat(Infinity)) {
+      if (kid == null || kid === false) continue;
+      el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+
+  const ICONS = {
+    gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M5 12v8h14v-8M12 8v12M12 8c-1.500-4-6-4-6-1.500S9 8 12 8zm0 0c1.500-4 6-4 6-1.500S15 8 12 8z"/>',
+    chevron: '<path d="M9 6l6 6-6 6"/>',
+    down: '<path d="M6 9l6 6 6-6"/>',
+    up: '<path d="M6 15l6-6 6 6"/>',
+    person: '<circle cx="12" cy="8" r="4"/><path d="M4 20c1.500-4 4.500-5 8-5s6.500 1 8 5"/>',
+    hidden: '<path d="M3 3l18 18M10.600 6.200A9.800 9.800 0 0 1 12 6c5 0 9 6 9 6a15 15 0 0 1-3 3.400M6.500 7.600A15 15 0 0 0 3 12s4 6 9 6a9 9 0 0 0 3-.500"/>',
+    lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    spark: '<path d="M12 3l1.800 5.200L19 10l-5.200 1.800L12 17l-1.800-5.200L5 10l5.200-1.800z"/>',
+    alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.500v.010"/>'
+  };
+  function icon(name) {
+    const span = document.createElement('span');
+    span.innerHTML = '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>';
+    return span.firstChild;
+  }
+
+  function newId(prefix) {
+    return (prefix || 'x') + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+  function newToken() {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  function todayISO(offsetDays) {
+    const d = new Date();
+    d.setDate(d.getDate() + (offsetDays || 0));
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  function daysUntil(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    const target = new Date(y, m - 1, d);
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.round((target - today) / 86400000);
+  }
+  function shortDate(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+  function parseMoney(text) {
+    const cleaned = String(text == null ? '' : text).replace(/[^0-9.]/g, '');
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+  }
+  function money(n) {
+    if (n == null) return '';
+    const v = Number(n);
+    return S.data.settings.currency + (Number.isInteger(v) ? String(v) : v.toFixed(2));
+  }
+  function httpsOrNull(url) {
+    const u = String(url || '').trim();
+    return /^https:\/\/\S+$/i.test(u) ? u : null;
+  }
+  // "www.amazon.com" -> "Amazon". Used to name the store when it blocks smart fill.
+  function storeName(url) {
+    try {
+      const parts = new URL(url).hostname.replace(/^www\./, '').split('.');
+      const label = parts.length > 2 && parts[parts.length - 2].length <= 3 ? parts[parts.length - 3] : parts[parts.length - 2];
+      const known = { ebay: 'eBay', rei: 'REI', ikea: 'IKEA', hm: 'H&M', bhphotovideo: 'B&H' };
+      return known[label] || label.charAt(0).toUpperCase() + label.slice(1);
+    } catch (e) { return 'The store'; }
+  }
+
+  // ---------- data stores ----------
+  // Both stores expose the same async methods, so the screens don't care which is in use.
+  // Calls that need permission return a status: 'ok', 'bad', 'locked', 'unset', 'invalid' or 'full'.
+
+  function liveStore(cfg) {
+    const base = cfg.supabaseUrl.replace(/\/$/, '') + '/rest/v1/rpc/';
+    const headers = { apikey: cfg.supabaseAnonKey, Authorization: 'Bearer ' + cfg.supabaseAnonKey, 'Content-Type': 'application/json' };
+    const rpc = (fn, body) => fetch(base + fn, { method: 'POST', headers, body: JSON.stringify(body || {}) })
+      .then((r) => { if (!r.ok) throw new Error(fn + ' failed: ' + r.status); return r.json(); });
+    return {
+      getState: () => rpc('gl_get_state'),
+      claim: (item, name, note, token) => rpc('gl_claim', { p_item: item, p_name: name, p_note: note, p_token: token }),
+      unclaim: (item, token) => rpc('gl_unclaim', { p_item: item, p_token: token }),
+      adminInit: (pass) => rpc('gl_admin_init', { p_pass: pass }),
+      adminLogin: (pass) => rpc('gl_admin_login', { p_pass: pass }),
+      adminSave: (pass, cfg2) => rpc('gl_admin_save', { p_pass: pass, p_cfg: cfg2 }),
+      adminResetPin: (pass, person) => rpc('gl_admin_reset_pin', { p_pass: pass, p_person: person }),
+      pinSet: (person, pin) => rpc('gl_pin_set', { p_person: person, p_pin: pin }),
+      pinLogin: (person, pin) => rpc('gl_pin_login', { p_person: person, p_pin: pin }),
+      itemSave: (auth, item) => rpc('gl_item_save', { p_auth: auth, p_item: item }),
+      itemDelete: (auth, id) => rpc('gl_item_delete', { p_auth: auth, p_id: id }),
+      itemMove: (auth, id, dir) => rpc('gl_item_move', { p_auth: auth, p_id: id, p_dir: dir })
+    };
+  }
+
+  const DEMO_KEY = 'gl-demo-v1';
+  function demoSeed() {
+    const item = (id, list, title, price, was, ends, note, claim) =>
+      ({ id, list_id: list, title, url: 'https://example.com/', image_url: null, price, was_price: was, sale_ends: ends, note, claim: claim || null });
+    return {
+      settings: { title: 'Holiday gift lists', currency: '$', smart_fill: true, admin: '1234' },
+      people: [{ id: 'alex', name: 'Alex', pin: null }, { id: 'sam', name: 'Sam', pin: null }],
+      lists: [
+        { id: 'alex', name: 'Alex', owners: ['alex'] },
+        { id: 'sam', name: 'Sam', owners: ['sam'] },
+        { id: 'both', name: 'Alex & Sam', owners: ['alex', 'sam'] }
+      ],
+      items: [
+        item('d1', 'alex', 'Portable Bluetooth speaker', 60, 80, todayISO(0), 'Black', null),
+        item('d2', 'alex', 'Insulated ski gloves', 156, 195, todayISO(4), 'Grey, size 10', null),
+        item('d3', 'alex', 'Meat thermometer', 52, null, null, '2-probe', null),
+        item('d4', 'alex', 'Corduroy baseball cap', 39, null, null, null, { name: 'Aunt Linda', note: 'Got the black one', token: 'someone-else' }),
+        item('d5', 'sam', 'Watercolor workbook', 24, null, null, 'Garden or fruit edition', null),
+        item('d6', 'sam', 'Running shoes', 110, 145, todayISO(2), 'Size 8.5, wide', null),
+        item('d7', 'sam', 'Stoneware cookie jar', 42, 60, null, null, { name: null, note: null, token: 'someone-else' }),
+        item('d8', 'both', 'Cast iron Dutch oven', 85, null, null, '5.5 quart, any color', null),
+        item('d9', 'both', 'Board game for two', 35, null, null, null, null)
+      ]
+    };
+  }
+  function demoStore() {
+    const load = () => LS.get(DEMO_KEY, null) || demoSeed();
+    const save = (d) => LS.set(DEMO_KEY, d);
+    const canEdit = (d, listId, auth) => {
+      if (auth && 'admin' in auth) return auth.admin === d.settings.admin ? 'ok' : 'bad';
+      const list = d.lists.find((l) => l.id === listId);
+      const person = d.people.find((p) => p.id === (auth && auth.person));
+      if (!list || !person || !list.owners.includes(person.id)) return 'bad';
+      if (!person.pin) return 'unset';
+      return person.pin === auth.pin ? 'ok' : 'bad';
+    };
+    const api = {
+      getState() {
+        const d = load();
+        return {
+          settings: { title: d.settings.title, currency: d.settings.currency, smart_fill: d.settings.smart_fill, has_admin: true },
+          people: d.people.map((p) => ({ id: p.id, name: p.name, has_pin: !!p.pin })),
+          lists: d.lists,
+          items: d.items.map((i) => Object.assign({}, i, { claim: i.claim ? { name: i.claim.name, note: i.claim.note } : null }))
+        };
+      },
+      claim(itemId, name, note, token) {
+        const d = load(); const it = d.items.find((i) => i.id === itemId);
+        if (!it || it.claim) return false;
+        it.claim = { name: name || null, note: note || null, token }; save(d); return true;
+      },
+      unclaim(itemId, token) {
+        const d = load(); const it = d.items.find((i) => i.id === itemId);
+        if (!it || !it.claim || it.claim.token !== token) return false;
+        it.claim = null; save(d); return true;
+      },
+      adminInit() { return 'bad'; },
+      adminLogin(pass) { return pass === load().settings.admin ? 'ok' : 'bad'; },
+      adminSave(pass, cfg) {
+        const d = load();
+        if (pass !== d.settings.admin) return 'bad';
+        if (cfg.lists.length > 10) return 'full';
+        d.settings.title = cfg.title || d.settings.title;
+        d.settings.smart_fill = !!cfg.smart_fill;
+        if (cfg.new_pass) d.settings.admin = cfg.new_pass;
+        d.people = cfg.people.map((p) => ({ id: p.id, name: p.name, pin: (d.people.find((o) => o.id === p.id) || {}).pin || null }));
+        d.lists = cfg.lists.map((l) => ({ id: l.id, name: l.name, owners: l.owners.filter((o) => d.people.some((p) => p.id === o)) }));
+        d.items = d.items.filter((i) => d.lists.some((l) => l.id === i.list_id));
+        save(d); return 'ok';
+      },
+      adminResetPin(pass, personId) {
+        const d = load();
+        if (pass !== d.settings.admin) return 'bad';
+        const p = d.people.find((x) => x.id === personId); if (p) p.pin = null;
+        save(d); return 'ok';
+      },
+      pinSet(personId, pin) {
+        if (!/^[0-9]{4,8}$/.test(pin)) return 'invalid';
+        const d = load(); const p = d.people.find((x) => x.id === personId);
+        if (!p || p.pin) return 'bad';
+        p.pin = pin; save(d); return 'ok';
+      },
+      pinLogin(personId, pin) {
+        const p = load().people.find((x) => x.id === personId);
+        if (!p || !p.pin) return 'unset';
+        return p.pin === pin ? 'ok' : 'bad';
+      },
+      itemSave(auth, item) {
+        const d = load();
+        const status = canEdit(d, item.list_id, auth);
+        if (status !== 'ok') return status;
+        const existing = d.items.find((i) => i.id === item.id);
+        if (existing) Object.assign(existing, item);
+        else d.items.push(Object.assign({ claim: null }, item));
+        save(d); return 'ok';
+      },
+      itemDelete(auth, id) {
+        const d = load(); const it = d.items.find((i) => i.id === id);
+        if (!it) return 'ok';
+        const status = canEdit(d, it.list_id, auth);
+        if (status !== 'ok') return status;
+        d.items = d.items.filter((i) => i.id !== id); save(d); return 'ok';
+      },
+      itemMove(auth, id, dir) {
+        const d = load(); const it = d.items.find((i) => i.id === id);
+        if (!it) return 'ok';
+        const status = canEdit(d, it.list_id, auth);
+        if (status !== 'ok') return status;
+        const same = d.items.filter((i) => i.list_id === it.list_id);
+        const pos = same.indexOf(it); const other = same[pos + dir];
+        if (other) { const a = d.items.indexOf(it), b = d.items.indexOf(other); d.items[a] = other; d.items[b] = it; save(d); }
+        return 'ok';
+      }
+    };
+    // Make every method async so it matches the live store.
+    const wrapped = {};
+    Object.keys(api).forEach((k) => { wrapped[k] = (...args) => Promise.resolve(api[k](...args)); });
+    wrapped.reset = () => { LS.del(DEMO_KEY); LS.del('gl-tokens'); LS.del('gl-fills'); };
+    return wrapped;
+  }
+
+  // ---------- app state ----------
+
+  const S = {
+    demo: true,
+    smartFillReady: false,   // true when the server has an Anthropic key
+    store: null,
+    data: null,              // settings, people, lists, items
+    viewer: LS.get('gl-viewer', null),   // 'guest' or a person id
+    listId: null,
+    screen: 'entry',         // 'entry' | 'list' | 'settings'
+    adminPass: null,         // kept in memory only
+    pins: {},                // person id -> PIN, kept in memory only
+    editing: false,
+    pickerOpen: false,
+    draft: null              // working copy of the configuration on the settings screen
+  };
+  const $app = document.getElementById('app');
+  const $modal = document.getElementById('modal-root');
+
+  const person = (id) => S.data.people.find((p) => p.id === id);
+  const listById = (id) => S.data.lists.find((l) => l.id === id);
+  const colorOf = (personId) => 'c' + (Math.max(0, S.data.people.findIndex((p) => p.id === personId)) % 4);
+  const viewerName = () => (S.viewer === 'guest' ? 'a guest' : (person(S.viewer) || {}).name);
+  const ownsList = (list) => S.viewer !== 'guest' && list.owners.includes(S.viewer);
+  const tokens = () => LS.get('gl-tokens', {});
+
+  // The permission to send with an edit: the admin passcode, or this viewer's PIN.
+  function authFor(list) {
+    if (S.adminPass) return { admin: S.adminPass };
+    if (list && ownsList(list) && S.pins[S.viewer]) return { person: S.viewer, pin: S.pins[S.viewer] };
+    return null;
+  }
+
+  async function refresh() {
+    S.data = await S.store.getState();
+    document.title = S.data.settings.title;
+    if (S.viewer && S.viewer !== 'guest' && !person(S.viewer)) { S.viewer = null; LS.del('gl-viewer'); }
+    if (!S.viewer) S.screen = 'entry';
+    if (!listById(S.listId)) S.listId = defaultList();
+  }
+  function defaultList() {
+    const lists = S.data.lists;
+    const notMine = lists.find((l) => !ownsList(l));
+    return (notMine || lists[0] || {}).id || null;
+  }
+
+  let toastTimer = null;
+  function toast(message) {
+    document.querySelectorAll('.toast').forEach((t) => t.remove());
+    document.body.append(h('div', { class: 'toast', role: 'status' }, message));
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => document.querySelectorAll('.toast').forEach((t) => t.remove()), 4000);
+  }
+  const STATUS_TEXT = {
+    bad: "That code isn't right. Try again.",
+    locked: 'Too many wrong tries. Wait 15 minutes and try again.',
+    invalid: "Something in that form isn't valid. Check it and try again.",
+    full: "That's the maximum allowed.",
+    unset: 'No code has been set yet.'
+  };
+  function fail(status) { toast(STATUS_TEXT[status] || "That didn't work. Please try again."); }
+  async function guard(promise) {
+    try { return await promise; } catch (e) { toast("Couldn't reach the server. Check your connection and try again."); return null; }
+  }
+
+  // ---------- dialogs ----------
+
+  function closeModal() { $modal.textContent = ''; }
+  function openModal(label, ...content) {
+    const sheet = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': label }, content);
+    const overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay) closeModal(); } }, sheet);
+    $modal.textContent = '';
+    $modal.append(overlay);
+    const first = sheet.querySelector('input, button');
+    if (first) first.focus();
+  }
+
+  function confirmIdentity(personId) {
+    const p = person(personId);
+    const mine = S.data.lists.filter((l) => l.owners.includes(personId)).map((l) => l.name);
+    openModal('Confirm who you are',
+      h('div', { class: 'row' },
+        h('span', { class: 'avatar big ' + colorOf(personId) }, p.name.charAt(0).toUpperCase()),
+        h('h2', null, 'Are you ' + p.name + '?')),
+      h('p', null, "You'll see every list and can mark gifts as bought for other people."),
+      h('p', null, 'On ', h('strong', null, mine.length ? mine.join(' and ') : 'your own list'),
+        ", we'll hide what has been bought, so your gifts stay a surprise."),
+      h('button', { class: 'btn primary big', type: 'button', onclick: () => { closeModal(); enterAs(personId); } }, "Yes, I'm " + p.name),
+      h('button', { class: 'btn big', type: 'button', onclick: closeModal }, 'No, go back'));
+  }
+  function enterAs(viewer) {
+    S.viewer = viewer; LS.set('gl-viewer', viewer);
+    S.pins = {}; S.editing = false;
+    S.listId = defaultList(); S.screen = 'list';
+    render();
+  }
+
+  function buyDialog(item, list) {
+    const name = h('input', { id: 'buy-name', type: 'text', maxlength: '60', autocomplete: 'name', placeholder: 'e.g. Aunt Linda', value: LS.get('gl-name', '') });
+    const note = h('input', { id: 'buy-note', type: 'text', maxlength: '200', placeholder: 'e.g. Got the black one' });
+    const owners = list.owners.map((o) => (person(o) || {}).name).filter(Boolean).join(' and ') || 'The list owner';
+    const submit = async () => {
+      const token = newToken();
+      const n = name.value.trim();
+      LS.set('gl-name', n);
+      const ok = await guard(S.store.claim(item.id, n, note.value.trim(), token));
+      if (ok === null) return;
+      if (ok) { const t = tokens(); t[item.id] = token; LS.set('gl-tokens', t); }
+      else toast('Someone else just marked that one as bought.');
+      closeModal(); await refresh(); render();
+    };
+    openModal('Mark as bought',
+      h('div', { class: 'stack', style: 'gap:6px' }, h('h2', null, 'Mark as bought?'),
+        h('div', { class: 'muted' }, item.title + (item.price != null ? ' · ' + money(item.price) : ''))),
+      h('div', { class: 'field' }, h('label', { for: 'buy-name' }, 'Your name (optional)'), name),
+      h('div', { class: 'field' }, h('label', { for: 'buy-note' }, 'Note for other gift-givers (optional)'), note),
+      h('div', { class: 'notice' }, icon('hidden'), h('span', null, owners + " won't see any of this. Other gift-givers will.")),
+      h('button', { class: 'btn primary big', type: 'button', onclick: submit }, 'Mark as bought'),
+      h('button', { class: 'btn big', type: 'button', onclick: closeModal }, 'Cancel'));
+  }
+
+  // Asks for the viewer's PIN (or lets them create one), then turns on editing.
+  function pinDialog() {
+    const me = person(S.viewer);
+    const creating = !me.has_pin;
+    const input = h('input', { id: 'pin', type: 'password', inputmode: 'numeric', maxlength: '8', autocomplete: 'off', placeholder: '4 to 8 digits' });
+    const err = h('div', { class: 'error', role: 'alert' });
+    const submit = async () => {
+      const pin = input.value.trim();
+      if (!/^[0-9]{4,8}$/.test(pin)) { err.textContent = 'Use 4 to 8 digits.'; return; }
+      const status = await guard(creating ? S.store.pinSet(me.id, pin) : S.store.pinLogin(me.id, pin));
+      if (status === null) return;
+      if (status !== 'ok') { err.textContent = STATUS_TEXT[status] || STATUS_TEXT.bad; return; }
+      S.pins[me.id] = pin; S.editing = true;
+      closeModal(); await refresh(); render();
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    openModal('Enter your PIN',
+      h('h2', null, creating ? 'Create your PIN' : 'Enter your PIN'),
+      h('p', null, creating
+        ? "Pick a PIN so only you can change your list. You'll need it each time you edit."
+        : 'Enter your PIN to change your list.'),
+      h('div', { class: 'field' }, h('label', { for: 'pin' }, me.name + "'s PIN"), input),
+      S.demo && creating ? h('p', { class: 'small muted' }, 'This is a demo, so the PIN is only saved in this browser.') : null,
+      err,
+      h('button', { class: 'btn primary big', type: 'button', onclick: submit }, creating ? 'Save PIN and edit' : 'Unlock editing'),
+      !creating ? h('p', { class: 'small muted' }, 'Forgot it? Whoever runs this site can reset it in Settings.') : null,
+      h('button', { class: 'btn big', type: 'button', onclick: closeModal }, 'Cancel'));
+  }
+
+  function adminDialog() {
+    const creating = !S.data.settings.has_admin;
+    const input = h('input', { id: 'pass', type: 'password', maxlength: '72', autocomplete: 'off' });
+    const err = h('div', { class: 'error', role: 'alert' });
+    const submit = async () => {
+      const pass = input.value;
+      if (pass.length < 4) { err.textContent = 'Use at least 4 characters.'; return; }
+      const status = await guard(creating ? S.store.adminInit(pass) : S.store.adminLogin(pass));
+      if (status === null) return;
+      if (status !== 'ok') { err.textContent = STATUS_TEXT[status] || STATUS_TEXT.bad; return; }
+      S.adminPass = pass;
+      closeModal(); await refresh(); openSettings();
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    openModal('Admin passcode',
+      h('h2', null, creating ? 'Create the admin passcode' : 'Admin passcode'),
+      h('p', null, creating
+        ? "This passcode opens Settings, where you create lists and reset PINs. Keep it to yourself."
+        : 'Enter the admin passcode to open Settings.'),
+      S.demo ? h('div', { class: 'notice' }, icon('alert'), h('span', null, 'Demo passcode: 1234')) : null,
+      h('div', { class: 'field' }, h('label', { for: 'pass' }, 'Passcode'), input),
+      err,
+      h('button', { class: 'btn primary big', type: 'button', onclick: submit }, creating ? 'Save passcode' : 'Open Settings'),
+      h('button', { class: 'btn big', type: 'button', onclick: closeModal }, 'Cancel'));
+  }
+
+  // ---------- add / edit an item ----------
+
+  function fillsLeft() {
+    const f = LS.get('gl-fills', {});
+    return Math.max(0, 3 - (f.day === todayISO() ? f.count : 0));
+  }
+  function itemDialog(existing, list) {
+    const editable = S.data.lists.filter((l) => S.adminPass || (ownsList(l) && S.pins[S.viewer]));
+    const it = existing || {};
+    let imageUrl = it.image_url || null;
+
+    const link = h('input', { id: 'f-link', type: 'url', placeholder: 'https://…', value: it.url || '' });
+    const title = h('input', { id: 'f-title', type: 'text', maxlength: '200', value: it.title || '' });
+    const price = h('input', { id: 'f-price', type: 'text', inputmode: 'decimal', placeholder: S.data.settings.currency + '0', value: it.price != null ? money(it.price) : '' });
+    const was = h('input', { id: 'f-was', type: 'text', inputmode: 'decimal', placeholder: 'Only if on sale', value: it.was_price != null ? money(it.was_price) : '' });
+    const ends = h('input', { id: 'f-ends', type: 'date', value: it.sale_ends || '' });
+    const note = h('input', { id: 'f-note', type: 'text', maxlength: '300', value: it.note || '' });
+    const listSel = h('select', { id: 'f-list' }, editable.map((l) => h('option', { value: l.id, selected: l.id === (it.list_id || list.id) }, l.name)));
+    const status = h('div', { role: 'status' });
+    const photoBox = h('div');
+    const off = h('div', { class: 'row small', style: 'color:var(--amber-dark)' });
+    const err = h('div', { class: 'error', role: 'alert' });
+    const fillInfo = h('div', { class: 'small muted' });
+
+    const drawPhoto = () => {
+      photoBox.textContent = '';
+      if (!imageUrl) return;
+      const img = h('img', { class: 'photo', src: imageUrl, alt: '', referrerpolicy: 'no-referrer' });
+      img.addEventListener('error', () => { imageUrl = null; drawPhoto(); });
+      photoBox.append(h('div', { class: 'row' }, img,
+        h('div', { class: 'stack', style: 'gap:6px' }, h('div', { class: 'small muted' }, 'Photo found on the page'),
+          h('button', { class: 'btn sm', type: 'button', onclick: () => { imageUrl = null; drawPhoto(); } }, 'Remove photo'))));
+    };
+    const drawOff = () => {
+      off.textContent = '';
+      const p = parseMoney(price.value), w = parseMoney(was.value);
+      if (p != null && w != null && w > p) off.append(h('span', { class: 'badge' }, Math.round((w - p) / w * 100) + '% off'), 'Worked out from the two prices');
+    };
+    const drawFillInfo = () => { fillInfo.textContent = S.demo ? 'Demo: ' + fillsLeft() + ' of 3 smart fills left today on this device.' : ''; };
+    price.addEventListener('input', drawOff); was.addEventListener('input', drawOff);
+    const say = (kind, text) => { status.textContent = ''; status.append(h('div', { class: 'notice' + (kind === 'warn' ? ' warn' : '') }, icon(kind === 'warn' ? 'alert' : 'check'), h('span', null, text))); };
+
+    const fillBtn = h('button', { class: 'btn dark block', type: 'button' }, icon('spark'), 'Fill in the details for me');
+    fillBtn.addEventListener('click', async () => {
+      const url = httpsOrNull(link.value);
+      if (!url) { say('warn', 'Paste a full link that starts with https:// first.'); return; }
+      if (S.demo && fillsLeft() === 0) { say('warn', "You've used today's 3 demo smart fills. You can still type the details in below."); return; }
+      fillBtn.disabled = true; status.textContent = ''; status.append(h('div', { class: 'small muted' }, 'Reading the page…'));
+      let result;
+      try {
+        const r = await fetch('/api/smart-fill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+        result = await r.json();
+      } catch (e) { result = { ok: false, reason: 'error' }; }
+      fillBtn.disabled = false;
+      if (S.demo && result.reason !== 'not_configured' && result.reason !== 'limit') {
+        const f = LS.get('gl-fills', {});
+        LS.set('gl-fills', { day: todayISO(), count: (f.day === todayISO() ? f.count : 0) + 1 });
+        drawFillInfo();
+      }
+      if (result.ok) {
+        const d = result.item;
+        if (d.title) title.value = d.title;
+        if (d.price != null) price.value = money(d.price);
+        was.value = d.was_price != null ? money(d.was_price) : '';
+        ends.value = d.sale_ends || '';
+        if (d.note) note.value = d.note;
+        imageUrl = httpsOrNull(d.image_url);
+        drawPhoto(); drawOff();
+        say('ok', 'Filled in from the link. Check the details, then save.');
+        return;
+      }
+      const store = result.store || storeName(url);
+      const messages = {
+        blocked: store + " blocked us from reading this page. That's the store's limit, not a problem with your link. Fill in the details below.",
+        limit: "Smart fill has hit today's limit. Fill in the details below, or try again tomorrow.",
+        not_configured: "Smart fill isn't set up on this site yet. Fill in the details below.",
+        unreadable: "We opened the page at " + store + " but couldn't find the item details. Fill them in below."
+      };
+      say('warn', messages[result.reason] || "Smart fill didn't work this time. Fill in the details below.");
+    });
+
+    const save = async () => {
+      err.textContent = '';
+      const t = title.value.trim();
+      if (!t) { err.textContent = 'Give the item a name.'; title.focus(); return; }
+      const rawLink = link.value.trim();
+      const url = httpsOrNull(rawLink);
+      if (rawLink && !url) { err.textContent = 'The link needs to start with https://'; link.focus(); return; }
+      const target = listById(listSel.value);
+      const p = parseMoney(price.value); let w = parseMoney(was.value);
+      if (w != null && (p == null || w <= p)) w = null;
+      const record = {
+        id: it.id || newId('i'), list_id: target.id, title: t, url, image_url: imageUrl,
+        price: p, was_price: w, sale_ends: w != null && ends.value ? ends.value : null, note: note.value.trim() || null
+      };
+      const result = await guard(S.store.itemSave(authFor(target), record));
+      if (result === null) return;
+      if (result !== 'ok') { err.textContent = STATUS_TEXT[result] || STATUS_TEXT.invalid; return; }
+      closeModal(); await refresh(); render();
+    };
+
+    drawPhoto(); drawOff(); drawFillInfo();
+    const smart = S.data.settings.smart_fill;
+    openModal(existing ? 'Edit item' : 'Add an item',
+      h('div', { class: 'row between' }, h('h2', null, existing ? 'Edit item' : 'Add an item'),
+        h('button', { class: 'linkbtn', type: 'button', onclick: closeModal }, 'Cancel')),
+      h('div', { class: 'field' }, h('label', { for: 'f-link' }, smart ? 'Paste a link to the item' : 'Link to the item (optional)'), link),
+      smart ? fillBtn : null, smart ? fillInfo : null, status, photoBox,
+      h('div', { class: 'field' }, h('label', { for: 'f-title' }, 'Name'), title),
+      h('div', { class: 'grid2' },
+        h('div', { class: 'field' }, h('label', { for: 'f-price' }, 'Price now'), price),
+        h('div', { class: 'field' }, h('label', { for: 'f-was' }, 'Usual price'), was)),
+      off,
+      h('div', { class: 'field' }, h('label', { for: 'f-ends' }, 'Sale ends (leave blank if unknown)'), ends),
+      h('div', { class: 'field' }, h('label', { for: 'f-note' }, 'Size, color or notes'), note),
+      editable.length > 1 ? h('div', { class: 'field' }, h('label', { for: 'f-list' }, 'List'), listSel) : null,
+      err,
+      h('button', { class: 'btn primary big', type: 'button', onclick: save }, 'Save item'));
+  }
+
+  // ---------- screens ----------
+
+  function demoBar() {
+    if (!S.demo) return null;
+    return h('div', { class: 'demo-bar' },
+      h('span', null, 'Demo: changes are saved only in this browser.'),
+      h('button', { type: 'button', onclick: async () => { S.store.reset(); S.viewer = null; LS.del('gl-viewer'); S.adminPass = null; S.pins = {}; S.editing = false; await refresh(); render(); toast('Demo reset.'); } }, 'Reset'));
+  }
+
+  function entryScreen() {
+    const people = S.data.people.filter((p) => S.data.lists.some((l) => l.owners.includes(p.id)));
+    const rowFor = (label, avatar, onclick) => h('button', { class: 'person-btn', type: 'button', onclick },
+      avatar, h('span', { class: 'grow' }, label), icon('chevron'));
+    return h('div', { class: 'stack entry' },
+      demoBar(),
+      h('div', { class: 'entry-head' },
+        h('div', { class: 'logo' }, icon('gift')),
+        h('div', { class: 'site-title' }, S.data.settings.title),
+        h('h1', null, 'Who are you?')),
+      h('div', { class: 'stack' },
+        people.map((p) => rowFor(p.name, h('span', { class: 'avatar ' + colorOf(p.id) }, p.name.charAt(0).toUpperCase()), () => confirmIdentity(p.id))),
+        rowFor('Someone else', h('span', { class: 'avatar' }, icon('person')), () => enterAs('guest'))),
+      h('div', { class: 'entry-foot' },
+        h('div', { class: 'notice' }, icon('hidden'), h('span', null, 'People with a list never see what has been bought for them.')),
+        h('button', { class: 'linkbtn', type: 'button', onclick: () => (S.adminPass ? openSettings() : adminDialog()) }, icon('lock'), 'Settings (passcode)')));
+  }
+
+  function saleStrip(item) {
+    if (item.was_price == null || item.price == null || !item.sale_ends) return null;
+    const days = daysUntil(item.sale_ends);
+    if (days < 0) return h('div', { class: 'strip ended' }, icon('clock'), 'Sale ended ' + shortDate(item.sale_ends) + '. The price may have changed.');
+    if (days === 0) return h('div', { class: 'strip urgent' }, icon('clock'), 'Sale ends today');
+    if (days === 1) return h('div', { class: 'strip sale' }, icon('clock'), 'Sale ends tomorrow');
+    return h('div', { class: 'strip sale' }, icon('clock'), 'Sale ends ' + shortDate(item.sale_ends) + ' · ' + days + ' days left');
+  }
+
+  function itemCard(item, list, hideClaims, editing) {
+    const claim = hideClaims ? null : item.claim;
+    const mine = !!tokens()[item.id];
+    const onSale = item.price != null && item.was_price != null && Number(item.was_price) > Number(item.price);
+    const saleOver = onSale && item.sale_ends && daysUntil(item.sale_ends) < 0;
+    const url = httpsOrNull(item.url);
+    const img = httpsOrNull(item.image_url);
+    let photo = null;
+    if (img) {
+      photo = h('img', { class: 'photo', src: img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+      photo.addEventListener('error', () => photo.remove());   // no photo beats a broken one
+    }
+    const auth = authFor(list);
+    const act = async (promise) => { const r = await guard(promise); if (r === null) return; if (r !== 'ok') fail(r); await refresh(); render(); };
+
+    return h('div', { class: 'card item' + (claim ? ' bought' : '') },
+      h('div', { class: 'item-top' },
+        h('div', { class: 'item-text grow' },
+          h('div', { class: 'item-title' }, item.title),
+          item.note ? h('div', { class: 'item-note' }, item.note) : null,
+          item.price != null ? h('div', { class: 'price-row' },
+            h('span', { class: 'price' }, money(item.price)),
+            onSale ? h('span', { class: 'was' }, money(item.was_price)) : null,
+            onSale && !saleOver && !claim ? h('span', { class: 'badge' }, Math.round((item.was_price - item.price) / item.was_price * 100) + '% off') : null) : null),
+        photo),
+      claim ? null : saleStrip(item),
+      claim ? h('div', { class: 'strip bought' }, icon('check'),
+        h('span', { class: 'grow' }, claim.name ? 'Bought by ' + claim.name : 'Bought',
+          claim.note ? h('span', { class: 'rest' }, ' · ' + claim.note) : null),
+        mine ? h('button', { class: 'linkbtn', type: 'button', onclick: async () => {
+          const ok = await guard(S.store.unclaim(item.id, tokens()[item.id]));
+          if (ok === null) return;
+          const t = tokens(); delete t[item.id]; LS.set('gl-tokens', t);
+          await refresh(); render();
+        } }, 'Undo') : null) : null,
+      editing ? h('div', { class: 'edit-row' },
+        h('button', { class: 'btn sm', type: 'button', onclick: () => itemDialog(item, list) }, 'Edit'),
+        h('button', { class: 'btn sm', type: 'button', 'aria-label': 'Move up', onclick: () => act(S.store.itemMove(auth, item.id, -1)) }, icon('up')),
+        h('button', { class: 'btn sm', type: 'button', 'aria-label': 'Move down', onclick: () => act(S.store.itemMove(auth, item.id, 1)) }, icon('down')),
+        h('button', { class: 'btn sm danger', type: 'button', onclick: (e) => {
+          const b = e.currentTarget;
+          if (b.dataset.sure) { act(S.store.itemDelete(auth, item.id)); return; }
+          b.dataset.sure = '1'; b.textContent = 'Tap again to delete';
+          setTimeout(() => { delete b.dataset.sure; b.textContent = 'Delete'; }, 3000);
+        } }, 'Delete'))
+      : (!claim && (url || !hideClaims)) ? h('div', { class: 'actions' },
+        url ? h('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'View item') : null,
+        !hideClaims ? h('button', { class: 'btn primary', type: 'button', onclick: () => buyDialog(item, list) }, "I'm buying this") : null) : null);
+  }
+
+  // Buttons when they fit on one row, a dropdown when they don't.
+  let tabsOverflow = {};
+  function listSwitcher() {
+    const lists = S.data.lists;
+    if (lists.length < 2) return null;
+    const key = lists.map((l) => l.name).join('|') + '@' + window.innerWidth;
+    const pick = (id) => { S.listId = id; S.pickerOpen = false; S.editing = false; render(); };
+    if (tabsOverflow[key]) {
+      const current = listById(S.listId);
+      return h('div', { class: 'stack', style: 'gap:8px' },
+        h('button', { class: 'picker-btn', type: 'button', 'aria-expanded': String(S.pickerOpen), onclick: () => { S.pickerOpen = !S.pickerOpen; render(); } },
+          h('span', null, current.name), h('span', { class: 'hint' }, 'Change list', icon(S.pickerOpen ? 'up' : 'down'))),
+        S.pickerOpen ? h('div', { class: 'picker-menu', role: 'listbox', 'aria-label': 'Choose a list' },
+          lists.map((l) => h('button', { class: 'picker-opt', type: 'button', role: 'option', 'aria-selected': String(l.id === S.listId), onclick: () => pick(l.id) },
+            l.name, l.id === S.listId ? icon('check') : null))) : null);
+    }
+    const row = h('div', { class: 'tabs' }, lists.map((l) =>
+      h('button', { class: 'tab', type: 'button', 'aria-pressed': String(l.id === S.listId), onclick: () => pick(l.id) }, l.name)));
+    requestAnimationFrame(() => {
+      if (row.isConnected && row.scrollWidth > row.clientWidth + 1) { tabsOverflow[key] = true; render(); }
+    });
+    return row;
+  }
+
+  function listScreen() {
+    const list = listById(S.listId);
+    const head = h('div', { class: 'stack topbar', style: 'gap:0;padding:0 4px' },
+      h('h1', null, S.data.settings.title),
+      h('div', { class: 'viewing' },
+        h('span', { class: 'muted' }, "You're viewing as ", h('strong', null, viewerName())),
+        h('button', { class: 'linkbtn', type: 'button', onclick: () => { S.screen = 'entry'; S.editing = false; render(); } }, 'Change who I am')));
+    if (!list) return h('div', { class: 'stack' }, demoBar(), head, h('p', { class: 'empty' }, 'No lists yet. Whoever runs this site can add one in Settings.'));
+
+    const mine = ownsList(list);
+    const canUnlock = mine || !!S.adminPass;
+    const editing = S.editing && !!authFor(list);
+    const items = S.data.items.filter((i) => i.list_id === list.id);
+    return h('div', { class: 'stack' },
+      demoBar(), head, listSwitcher(),
+      mine ? h('div', { class: 'notice' }, icon('hidden'), h('span', null, "This is your list, so we're hiding what has been bought.")) : null,
+      canUnlock ? (editing
+        ? h('div', { class: 'row' },
+          h('button', { class: 'btn dashed grow', type: 'button', onclick: () => itemDialog(null, list) }, icon('plus'), 'Add an item'),
+          h('button', { class: 'btn', type: 'button', onclick: () => { S.editing = false; render(); } }, 'Done'))
+        : h('button', { class: 'btn', type: 'button', onclick: () => { if (authFor(list)) { S.editing = true; render(); } else pinDialog(); } },
+          icon('lock'), mine ? 'Edit my list' : 'Edit this list')) : null,
+      items.length ? items.map((i) => itemCard(i, list, mine, editing))
+        : h('p', { class: 'empty' }, editing ? 'Nothing here yet. Add your first item.' : 'Nothing on this list yet.'),
+      h('div', { style: 'text-align:center' },
+        h('button', { class: 'linkbtn', type: 'button', onclick: () => (S.adminPass ? openSettings() : adminDialog()) }, icon('lock'), 'Settings (passcode)')));
+  }
+
+  // ---------- settings ----------
+
+  function openSettings() {
+    S.draft = {
+      title: S.data.settings.title, smart_fill: S.data.settings.smart_fill, new_pass: null, editing: null,
+      people: S.data.people.map((p) => ({ id: p.id, name: p.name })),
+      lists: S.data.lists.map((l) => ({ id: l.id, name: l.name, owners: l.owners.slice() }))
+    };
+    S.screen = 'settings'; render();
+  }
+  async function saveSettings() {
+    const d = S.draft;
+    if (d.lists.some((l) => !l.name.trim())) { toast('Every list needs a name.'); return false; }
+    const used = new Set(d.lists.flatMap((l) => l.owners));
+    const cfg = {
+      title: d.title.trim(), smart_fill: d.smart_fill,
+      people: d.people.filter((p) => used.has(p.id)),
+      lists: d.lists.map((l) => ({ id: l.id, name: l.name.trim(), owners: l.owners }))
+    };
+    if (d.new_pass) cfg.new_pass = d.new_pass;
+    const status = await guard(S.store.adminSave(S.adminPass, cfg));
+    if (status === null) return false;
+    if (status !== 'ok') { fail(status); return false; }
+    if (d.new_pass) S.adminPass = d.new_pass;
+    await refresh();
+    return true;
+  }
+
+  function settingsScreen() {
+    const d = S.draft;
+    const draftColor = (id) => 'c' + (Math.max(0, d.people.findIndex((p) => p.id === id)) % 4);
+    const nameOf = (id) => (d.people.find((p) => p.id === id) || {}).name || '?';
+    const pills = (ids) => ids.length
+      ? h('div', { class: 'pills' }, ids.map((id) => h('span', { class: 'pill ' + draftColor(id) }, nameOf(id))))
+      : h('div', { class: 'small muted' }, 'Nobody yet');
+
+    const listCard = (l) => {
+      if (d.editing !== l.id) {
+        return h('div', { class: 'card' },
+          h('div', { class: 'row between' }, h('div', { style: 'font-weight:600;font-size:17px' }, l.name || 'New list'),
+            h('button', { class: 'btn sm', type: 'button', onclick: () => { d.editing = l.id; render(); } }, 'Edit')),
+          h('div', { class: 'field' }, h('div', { class: 'label' }, 'Belongs to'), pills(l.owners)),
+          h('div', { class: 'field' }, h('div', { class: 'label' }, 'Purchases hidden from'), pills(l.owners)));
+      }
+      const name = h('input', { id: 'l-name', type: 'text', maxlength: '60', value: l.name, oninput: (e) => { l.name = e.target.value; } });
+      const add = h('input', { id: 'l-add', type: 'text', maxlength: '40', placeholder: 'e.g. Grandma June' });
+      const addPerson = () => {
+        const n = add.value.trim(); if (!n) return;
+        let p = d.people.find((x) => x.name.toLowerCase() === n.toLowerCase());
+        if (!p) { p = { id: newId('p'), name: n }; d.people.push(p); }
+        if (!l.owners.includes(p.id)) l.owners.push(p.id);
+        render();
+      };
+      add.addEventListener('keydown', (e) => { if (e.key === 'Enter') addPerson(); });
+      const itemCount = S.data.items.filter((i) => i.list_id === l.id).length;
+      return h('div', { class: 'card' },
+        h('div', { class: 'field' }, h('label', { for: 'l-name' }, 'List name'), name),
+        h('div', { class: 'field' }, h('div', { class: 'label' }, 'Belongs to (tap to add or remove)'),
+          h('div', { class: 'pills' }, d.people.map((p) => {
+            const on = l.owners.includes(p.id);
+            return h('button', { class: 'pill ' + (on ? draftColor(p.id) : ''), type: 'button', 'aria-pressed': String(on),
+              onclick: () => { l.owners = on ? l.owners.filter((o) => o !== p.id) : l.owners.concat(p.id); render(); } },
+              on ? icon('check') : null, p.name);
+          }))),
+        h('div', { class: 'field' }, h('label', { for: 'l-add' }, 'Add a new person'),
+          h('div', { class: 'row' }, h('div', { class: 'grow' }, add), h('button', { class: 'btn', type: 'button', onclick: addPerson }, 'Add'))),
+        h('p', { class: 'small muted', style: 'margin:0' }, 'The people a list belongs to never see what has been bought on it. Each of them can edit it with their own PIN.'),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn primary grow', type: 'button', onclick: () => { d.editing = null; render(); } }, 'Done'),
+          h('button', { class: 'btn danger', type: 'button', onclick: (e) => {
+            const b = e.currentTarget;
+            if (b.dataset.sure) { d.lists = d.lists.filter((x) => x.id !== l.id); d.editing = null; render(); return; }
+            b.dataset.sure = '1';
+            b.textContent = itemCount ? 'Tap again: deletes its ' + itemCount + ' item' + (itemCount === 1 ? '' : 's') : 'Tap again to delete';
+          } }, 'Delete list')));
+    };
+
+    const withPins = S.data.people.filter((p) => p.has_pin);
+    const newPass = h('input', { id: 's-pass', type: 'password', maxlength: '72', autocomplete: 'new-password', placeholder: 'Leave blank to keep the current one',
+      oninput: (e) => { d.new_pass = e.target.value.length >= 4 ? e.target.value : null; } });
+
+    return h('div', { class: 'stack' },
+      demoBar(),
+      h('div', { class: 'row between', style: 'padding:0 4px' }, h('h1', { style: 'font-size:24px' }, 'Settings'),
+        h('button', { class: 'linkbtn', type: 'button', onclick: async () => { S.screen = S.viewer ? 'list' : 'entry'; await refresh(); render(); } }, 'Close without saving')),
+      h('div', { class: 'card' }, h('div', { class: 'field' }, h('label', { for: 's-title' }, 'Site title'),
+        h('input', { id: 's-title', type: 'text', maxlength: '80', value: d.title, oninput: (e) => { d.title = e.target.value; } }))),
+      h('div', { class: 'section-head' }, h('h2', null, 'Lists'), h('span', { class: 'small muted' }, d.lists.length + ' of 10')),
+      d.lists.map(listCard),
+      d.lists.length < 10 ? h('button', { class: 'btn dashed', type: 'button', onclick: () => {
+        const l = { id: newId('l'), name: '', owners: [] }; d.lists.push(l); d.editing = l.id; render();
+      } }, icon('plus'), 'Add a list') : null,
+      h('div', { class: 'card', style: 'gap:0;padding:4px 14px' },
+        h('div', { class: 'setting-row' },
+          h('div', null, h('div', { class: 't' }, 'Smart fill from links'), h('div', { class: 'small muted' },
+            S.smartFillReady ? 'Reads the name, price and sale from a link' : "Needs an Anthropic API key on the server (see the README)")),
+          h('div', { class: 'row', style: 'gap:6px' }, h('span', { class: 'switch-label' }, d.smart_fill ? 'On' : 'Off'),
+            h('button', { class: 'switch', type: 'button', role: 'switch', 'aria-checked': String(d.smart_fill), 'aria-label': 'Smart fill from links',
+              onclick: () => { d.smart_fill = !d.smart_fill; render(); } }, h('span')))),
+        withPins.map((p) => h('div', { class: 'setting-row' },
+          h('div', null, h('div', { class: 't' }, p.name + "'s PIN"), h('div', { class: 'small muted' }, 'Reset it if they forget it')),
+          h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+            const r = await guard(S.store.adminResetPin(S.adminPass, p.id));
+            if (r === null) return; if (r !== 'ok') { fail(r); return; }
+            await refresh(); render(); toast(p.name + ' can now create a new PIN.');
+          } }, 'Reset PIN')))),
+      h('div', { class: 'card' }, h('div', { class: 'field' }, h('label', { for: 's-pass' }, 'New admin passcode (at least 4 characters)'), newPass)),
+      h('button', { class: 'btn primary big', type: 'button', onclick: async () => {
+        if (await saveSettings()) { S.screen = S.viewer ? 'list' : 'entry'; render(); toast('Settings saved.'); }
+      } }, 'Save settings'));
+  }
+
+  function render() {
+    const keep = document.activeElement && document.activeElement.id;
+    const screen = S.screen === 'settings' && S.draft ? settingsScreen() : S.screen === 'list' && S.viewer ? listScreen() : entryScreen();
+    $app.textContent = '';
+    $app.append(screen);
+    if (keep) { const el = document.getElementById(keep); if (el && $app.contains(el)) el.focus(); }
+  }
+
+  // ---------- start ----------
+
+  async function start() {
+    let cfg = { mode: 'demo' };
+    try {
+      const r = await fetch('/api/config', { cache: 'no-store' });
+      if (r.ok) cfg = await r.json();
+    } catch (e) { /* no server (for example, opened as a file): stay in demo mode */ }
+    S.demo = !(cfg.mode === 'live' && cfg.supabaseUrl && cfg.supabaseAnonKey);
+    S.smartFillReady = !!cfg.smartFill;
+    S.store = S.demo ? demoStore() : liveStore(cfg);
+    try {
+      await refresh();
+    } catch (e) {
+      $app.textContent = '';
+      $app.append(h('p', { class: 'empty' }, "Couldn't load the lists. Refresh the page to try again."));
+      return;
+    }
+    S.screen = S.viewer ? 'list' : 'entry';
+    render();
+    // Pick up other people's ticks without a manual refresh.
+    setInterval(async () => {
+      if (S.screen !== 'list' || $modal.firstChild || S.editing || document.hidden) return;
+      try { await refresh(); render(); } catch (e) { /* try again next time */ }
+    }, 30000);
+    let lastWidth = window.innerWidth;
+    window.addEventListener('resize', () => {
+      if (window.innerWidth === lastWidth) return;   // ignore the on-screen keyboard opening
+      lastWidth = window.innerWidth;
+      if (S.screen === 'list' && !$modal.firstChild) render();
+    });
+  }
+  start();
+})();
