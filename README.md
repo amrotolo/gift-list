@@ -23,6 +23,7 @@ On Cyber Monday 2026, my wife and I wanted to send our Christmas lists to family
 - **Smart fill (optional).** Paste a product link and the app fills in the name, price, sale and photo for you. If a store blocks the read, the app says which store, so you know the link wasn't the problem.
 - **Either/or groups.** Link two or more items when you only want one of them. They're shown together with an "OR" between them, and once one is bought the others are marked as no longer needed.
 - **Photos.** Smart fill picks up the store's photo when it can. You can also add your own, which the app shrinks to a small picture and saves with the item.
+- **A giving tracker.** Each person with a list also gets a private "Gifts I'm giving" side: who they're buying for, budgets, links, order and delivery status (including which place a gift was delivered to), and what still needs wrapping. See [The giving tracker](#the-giving-tracker).
 - **A PIN per person.** Each list owner sets a PIN, and only that PIN (or the admin passcode) can change their list.
 - **Demo mode.** With no database connected, the app runs entirely in the visitor's browser with sample data.
 
@@ -39,7 +40,8 @@ Click **Fork** at the top of this page. You now have your own copy under your Gi
 1. In Supabase, click **New project**. Give it any name and wait for it to finish setting up.
 2. Open **SQL Editor** in the left menu and click **New query**.
 3. Open [`supabase/schema.sql`](supabase/schema.sql) from this repository, copy everything in it, paste it into the editor and click **Run**. You should see "Success".
-4. Open **Project Settings**, then **API**. Keep this page open. You'll need two values from it in the next step:
+4. Click **New query** again and do the same with [`supabase/tracker.sql`](supabase/tracker.sql). This adds the giving tracker. You can skip it: the wish lists work without it, and the tracker simply stays hidden.
+5. Open **Project Settings**, then **API**. Keep this page open. You'll need two values from it in the next step:
    - the **Project URL**
    - the **anon public** key
 
@@ -70,6 +72,19 @@ Each person opens the link, picks their name, opens their own list and taps **Ed
 ### 6. Share the link
 
 Send the link to family and friends. They pick "Someone else", or their own name if they have a list too.
+
+## The giving tracker
+
+Anyone with a list can tap **Gifts I'm giving** and enter their PIN. It is the first part of Gift Master, a planned merge of this app with a Secret Santa app.
+
+- **People you buy for.** Add anyone, whether or not they use the site (Mom, Uncle Bob). Give each a budget per occasion and see what's spent, what's still to buy and what's left.
+- **Gifts.** A link (smart fill works here too), price, note, and a status that moves along: Idea, To buy, Ordered, Shipped, Delivered or Bought in person, Wrapped, Given. Returned and Cancelled are there too. The app keeps the date of each step.
+- **Places.** When something is ordered or delivered you can say where: "NYC apartment", "Mom's house". A place is a label you make up, never a street address.
+- **Wrap list.** Everything delivered or bought that isn't wrapped yet, filtered by place, with a rough estimate of paper, tags and time. Gift cards and experiences can be marked "no wrapping needed".
+- **Giving together.** Pick who a gift is from. Everyone giving it sees it in their own tracker and can update it.
+- **Claims flow in.** When someone with a list taps "I'm buying this" on another person's wish list, the gift lands in their tracker already filled in, as To buy. Undoing the claim removes it again while it's still To buy. Once it's ordered the app asks first, and the gift stays in the tracker.
+
+If you set the site up before the tracker existed, run [`supabase/tracker.sql`](supabase/tracker.sql) once in the Supabase SQL editor. It only adds new tables (their names start with `gm_`) and one trigger; nothing existing is changed. Until you run it, the tracker stays hidden and everything else works as before.
 
 ## Smart fill (optional)
 
@@ -116,6 +131,8 @@ This app is built for people who trust each other. It keeps surprises from being
 
 - **Picking who you are is on the honor system.** Anyone can tap any name. The confirmation step exists to prevent honest mistakes.
 - **Purchases are hidden by the page, not by the server.** The server doesn't know who is looking, so it sends purchase information to every visitor and the page hides it on your own list. A technical person could find it in their browser's developer tools.
+- **The giving tracker is hidden by the server.** Unlike wish-list purchases, tracker gifts are only ever sent to the people giving them, after their PIN is checked. The person a gift is for can't load it, even with their own PIN, and neither can the admin passcode. One gap remains: a gift claimed from a wish list still leaves the usual purchase mark on that list, which is hidden by the page only (see above).
+- **A PIN is a light lock.** Four to eight digits, with a 15-minute lockout after five wrong tries, is right for a family and wrong for strangers. Don't put this on the open internet for people you don't know.
 - **Editing is protected for real.** The database tables can't be read or written directly. Every change goes through a database function that checks the admin passcode or the owner's PIN. Passcodes and PINs are stored hashed, and five wrong tries locks that code for 15 minutes.
 - **Undo is tied to the device.** Whoever marks an item as bought can undo it from the same browser. Nobody else can.
 - **No personal data is required.** A gift-giver's name and note are optional, and the app never asks for contact details.
@@ -128,10 +145,14 @@ There is no build step and no framework. That keeps it easy to read and easy to 
 ```
 index.html          the page
 styles.css          the look
-app.js              all the screens, plus the demo and live data stores
+app.js              the wish-list screens, plus the demo and live data stores
+tracker.js          the giving tracker: its screens and its half of both data stores
 api/config.js       tells the page whether to run in demo or live mode
 api/smart-fill.js   reads a product page and asks Claude for the item details
-supabase/schema.sql the database tables and the functions that guard them
+api/keep-alive.js   one tiny daily database call, so a free Supabase project doesn't pause
+vercel.json         tells Vercel to call keep-alive once a day
+supabase/schema.sql the wish-list tables and the functions that guard them
+supabase/tracker.sql the giving tracker's tables and functions (run after schema.sql)
 dev-server.js       a tiny local server for trying it on your computer
 ```
 

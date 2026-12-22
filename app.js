@@ -4,6 +4,7 @@
  * - Gift-givers tick items off without an account.
  * - Runs in "live" mode against Supabase, or in "demo" mode where everything
  *   is saved in this browser only. The mode comes from /api/config.
+ * - The "Giving" side (the gift tracker) lives in tracker.js.
  */
 (function () {
   'use strict';
@@ -49,7 +50,8 @@
     check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     spark: '<path d="M12 3l1.800 5.200L19 10l-5.200 1.800L12 17l-1.800-5.200L5 10l5.200-1.800z"/>',
-    alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.500v.010"/>'
+    alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.500v.010"/>',
+    truck: '<path d="M3 6h11v10H3zM14 9h4l3 3v4h-7z"/><circle cx="7" cy="17.500" r="1.500"/><circle cx="17.500" cy="17.500" r="1.500"/>'
   };
   function icon(name) {
     const span = document.createElement('span');
@@ -146,7 +148,9 @@
     const headers = { apikey: cfg.supabaseAnonKey, Authorization: 'Bearer ' + cfg.supabaseAnonKey, 'Content-Type': 'application/json' };
     const rpc = (fn, body) => fetch(base + fn, { method: 'POST', headers, body: JSON.stringify(body || {}) })
       .then((r) => { if (!r.ok) throw new Error(fn + ' failed: ' + r.status); return r.json(); });
-    return {
+    return Object.assign(TK.live(rpc), {
+      // Has supabase/tracker.sql been run on this database? Until it has, the Giving side stays hidden.
+      trackerReady: () => rpc('gm_get', { p_auth: {} }).then(() => true, () => false),
       getState: () => rpc('gl_get_state'),
       claim: (item, name, note, token) => rpc('gl_claim', { p_item: item, p_name: name, p_note: note, p_token: token }),
       unclaim: (item, token) => rpc('gl_unclaim', { p_item: item, p_token: token }),
@@ -159,7 +163,7 @@
       itemSave: (auth, item) => rpc('gl_item_save', { p_auth: auth, p_item: item }),
       itemDelete: (auth, id) => rpc('gl_item_delete', { p_auth: auth, p_id: id }),
       itemMove: (auth, id, dir) => rpc('gl_item_move', { p_auth: auth, p_id: id, p_dir: dir })
-    };
+    });
   }
 
   const DEMO_KEY = 'gl-demo-v2';
@@ -203,7 +207,9 @@
     const tidyGroups = (d) => {
       d.items.forEach((i) => { if (i.group_id && d.items.filter((o) => o.group_id === i.group_id).length < 2) i.group_id = null; });
     };
-    const api = {
+    const tracker = TK.demo(load, save);
+    const api = Object.assign({}, tracker, {
+      trackerReady() { return true; },
       getState() {
         const d = load();
         return {
@@ -222,7 +228,7 @@
       unclaim(itemId, token) {
         const d = load(); const it = d.items.find((i) => i.id === itemId);
         if (!it || !it.claim || it.claim.token !== token) return false;
-        it.claim = null; save(d); return true;
+        it.claim = null; tracker.claimRemoved(d, itemId, true); save(d); return true;
       },
       adminInit() { return 'bad'; },
       adminLogin(pass) { return pass === load().settings.admin ? 'ok' : 'bad'; },
@@ -235,6 +241,7 @@
         if (cfg.new_pass) d.settings.admin = cfg.new_pass;
         d.people = cfg.people.map((p) => ({ id: p.id, name: p.name, pin: (d.people.find((o) => o.id === p.id) || {}).pin || null }));
         d.lists = cfg.lists.map((l) => ({ id: l.id, name: l.name, owners: l.owners.filter((o) => d.people.some((p) => p.id === o)) }));
+        d.items.filter((i) => !d.lists.some((l) => l.id === i.list_id)).forEach((i) => tracker.claimRemoved(d, i.id, false));
         d.items = d.items.filter((i) => d.lists.some((l) => l.id === i.list_id));
         save(d); return 'ok';
       },
@@ -274,7 +281,7 @@
         if (!it) return 'ok';
         const status = canEdit(d, it.list_id, auth);
         if (status !== 'ok') return status;
-        d.items = d.items.filter((i) => i.id !== id); tidyGroups(d); save(d); return 'ok';
+        d.items = d.items.filter((i) => i.id !== id); tracker.claimRemoved(d, id, false); tidyGroups(d); save(d); return 'ok';
       },
       itemMove(auth, id, dir) {
         const d = load(); const it = d.items.find((i) => i.id === id);
@@ -286,11 +293,12 @@
         if (other) { const a = d.items.indexOf(it), b = d.items.indexOf(other); d.items[a] = other; d.items[b] = it; save(d); }
         return 'ok';
       }
-    };
+    });
+    delete api.claimRemoved;
     // Make every method async so it matches the live store.
     const wrapped = {};
     Object.keys(api).forEach((k) => { wrapped[k] = (...args) => Promise.resolve(api[k](...args)); });
-    wrapped.reset = () => { LS.del(DEMO_KEY); LS.del('gl-tokens'); LS.del('gl-fills'); };
+    wrapped.reset = () => { LS.del(DEMO_KEY); LS.del('gl-tokens'); LS.del('gl-fills'); S.tracker = null; };
     return wrapped;
   }
 
@@ -303,7 +311,9 @@
     data: null,              // settings, people, lists, items
     viewer: LS.get('gl-viewer', null),   // 'guest' or a person id
     listId: null,
-    screen: 'entry',         // 'entry' | 'list' | 'settings'
+    screen: 'entry',         // 'entry' | 'list' | 'tracker' | 'settings'
+    trackerReady: false,     // true when the database has the giving tracker's tables
+    tracker: null,           // the viewer's giving tracker, once their PIN has opened it
     adminPass: null,         // kept in memory only
     pins: {},                // person id -> PIN, kept in memory only
     editing: false,
@@ -386,37 +396,85 @@
   }
   function enterAs(viewer) {
     S.viewer = viewer; LS.set('gl-viewer', viewer);
-    S.pins = {}; S.editing = false;
+    S.pins = {}; S.editing = false; S.tracker = null;
     S.listId = defaultList(); S.screen = 'list';
     render();
   }
 
   function buyDialog(item, list) {
-    const name = h('input', { id: 'buy-name', type: 'text', maxlength: '60', autocomplete: 'name', placeholder: 'e.g. Aunt Linda', value: LS.get('gl-name', '') });
+    // Someone with a name here can also put the gift straight into their Giving list.
+    const meP = S.trackerReady && S.viewer !== 'guest' && !ownsList(list) ? person(S.viewer) : null;
+    const name = h('input', { id: 'buy-name', type: 'text', maxlength: '60', autocomplete: 'name', placeholder: 'e.g. Aunt Linda', value: meP ? meP.name : LS.get('gl-name', '') });
     const note = h('input', { id: 'buy-note', type: 'text', maxlength: '200', placeholder: 'e.g. Got the black one' });
     const owners = list.owners.map((o) => (person(o) || {}).name).filter(Boolean).join(' and ') || 'The list owner';
+    const err = h('div', { class: 'error', role: 'alert' });
+    const done = async (ok, token, message) => {
+      if (ok) { const t = tokens(); t[item.id] = token; LS.set('gl-tokens', t); if (message) toast(message); }
+      else toast('Someone else just bought that one, or another option from the same group.');
+      closeModal(); await refresh(); if (S.tracker) await TK.load(); render();
+    };
     const submit = async () => {
       const token = newToken();
       const n = name.value.trim();
-      LS.set('gl-name', n);
+      if (!meP) LS.set('gl-name', n);
       const ok = await guard(S.store.claim(item.id, n, note.value.trim(), token));
-      if (ok === null) return;
-      if (ok) { const t = tokens(); t[item.id] = token; LS.set('gl-tokens', t); }
-      else toast('Someone else just bought that one, or another option from the same group.');
-      closeModal(); await refresh(); render();
+      if (ok !== null) done(ok, token);
     };
+
+    // "Who's it from?": the viewer, plus anyone they're giving it with (never the list's owners).
+    let withIds = [];
+    const partners = meP ? S.data.people.filter((p) => p.id !== meP.id && !list.owners.includes(p.id)) : [];
+    const fromRow = h('div', { class: 'pills' });
+    const drawFrom = () => {
+      fromRow.textContent = '';
+      fromRow.append(h('span', { class: 'pill c0' }, icon('check'), 'You'));
+      partners.forEach((p) => {
+        const on = withIds.includes(p.id);
+        fromRow.append(h('button', { class: 'pill ' + (on ? 'c0' : ''), type: 'button', 'aria-pressed': String(on),
+          onclick: () => { withIds = on ? withIds.filter((x) => x !== p.id) : withIds.concat(p.id); drawFrom(); } }, on ? icon('check') : null, p.name));
+      });
+    };
+    const needPin = meP && !S.pins[meP.id];
+    const creating = meP && !meP.has_pin;
+    const pin = h('input', { id: 'buy-pin', type: 'password', inputmode: 'numeric', maxlength: '8', autocomplete: 'off', placeholder: '4 to 8 digits' });
+    const submitTracked = async () => {
+      err.textContent = '';
+      if (needPin && !S.pins[meP.id]) {
+        const value = pin.value.trim();
+        if (!/^[0-9]{4,8}$/.test(value)) { err.textContent = 'Enter your PIN (4 to 8 digits), or mark it as bought without tracking.'; return; }
+        const status = await guard(creating ? S.store.pinSet(meP.id, value) : S.store.pinLogin(meP.id, value));
+        if (status === null) return;
+        if (status !== 'ok') { err.textContent = STATUS_TEXT[status] || STATUS_TEXT.bad; return; }
+        S.pins[meP.id] = value;
+      }
+      const token = newToken();
+      const r = await guard(S.store.claimTracked({ person: meP.id, pin: S.pins[meP.id] }, item.id, withIds, note.value.trim(), token, TK.currentOccasion()));
+      if (r === null) return;
+      if (r !== 'ok' && r !== 'taken') { err.textContent = STATUS_TEXT[r] || STATUS_TEXT.invalid; return; }
+      done(r === 'ok', token, 'Marked as bought and added to your Giving list.');
+    };
+    if (meP) drawFrom();
+
     openModal('Mark as bought',
       h('div', { class: 'stack', style: 'gap:6px' }, h('h2', null, 'Mark as bought?'),
         h('div', { class: 'muted' }, item.title + (item.price != null ? ' · ' + money(item.price) : ''))),
-      h('div', { class: 'field' }, h('label', { for: 'buy-name' }, 'Your name (optional)'), name),
+      meP ? (partners.length ? h('div', { class: 'field' }, h('div', { class: 'label' }, "Who's it from?"), fromRow) : null)
+        : h('div', { class: 'field' }, h('label', { for: 'buy-name' }, 'Your name (optional)'), name),
       h('div', { class: 'field' }, h('label', { for: 'buy-note' }, 'Note for other gift-givers (optional)'), note),
-      h('div', { class: 'notice' }, icon('hidden'), h('span', null, owners + " won't see any of this. Other gift-givers will.")),
-      h('button', { class: 'btn primary big', type: 'button', onclick: submit }, 'Mark as bought'),
+      needPin ? h('div', { class: 'field' }, h('label', { for: 'buy-pin' }, creating ? 'Create your PIN' : meP.name + "'s PIN"), pin,
+        h('div', { class: 'small muted' }, 'Your PIN keeps your Giving list private.')) : null,
+      h('div', { class: 'notice' }, icon('hidden'), h('span', null, owners + " won't see any of this. Other gift-givers will see who bought it" +
+        (meP ? ', and it goes into the Giving list of everyone it’s from.' : '.'))),
+      err,
+      meP ? h('button', { class: 'btn primary big', type: 'button', onclick: submitTracked }, 'Mark as bought and track it')
+        : h('button', { class: 'btn primary big', type: 'button', onclick: submit }, 'Mark as bought'),
+      meP ? h('button', { class: 'btn big', type: 'button', onclick: submit }, 'Mark as bought without tracking') : null,
       h('button', { class: 'btn big', type: 'button', onclick: closeModal }, 'Cancel'));
   }
 
-  // Asks for the viewer's PIN (or lets them create one), then turns on editing.
-  function pinDialog() {
+  // Asks for the viewer's PIN (or lets them create one), then turns on editing,
+  // or runs `then` instead (used to open the Giving list).
+  function pinDialog(then) {
     const me = person(S.viewer);
     const creating = !me.has_pin;
     const input = h('input', { id: 'pin', type: 'password', inputmode: 'numeric', maxlength: '8', autocomplete: 'off', placeholder: '4 to 8 digits' });
@@ -427,19 +485,21 @@
       const status = await guard(creating ? S.store.pinSet(me.id, pin) : S.store.pinLogin(me.id, pin));
       if (status === null) return;
       if (status !== 'ok') { err.textContent = STATUS_TEXT[status] || STATUS_TEXT.bad; return; }
-      S.pins[me.id] = pin; S.editing = true;
-      closeModal(); await refresh(); render();
+      S.pins[me.id] = pin;
+      closeModal(); await refresh();
+      if (then) await then(); else S.editing = true;
+      render();
     };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
     openModal('Enter your PIN',
       h('h2', null, creating ? 'Create your PIN' : 'Enter your PIN'),
       h('p', null, creating
-        ? "Pick a PIN so only you can change your list. You'll need it each time you edit."
-        : 'Enter your PIN to change your list.'),
+        ? "Pick a PIN so only you can change your list and open your Giving list. You'll need it each time."
+        : (then ? 'Enter your PIN to open your Giving list.' : 'Enter your PIN to change your list.')),
       h('div', { class: 'field' }, h('label', { for: 'pin' }, me.name + "'s PIN"), input),
       S.demo && creating ? h('p', { class: 'small muted' }, 'This is a demo, so the PIN is only saved in this browser.') : null,
       err,
-      h('button', { class: 'btn primary big', type: 'button', onclick: submit }, creating ? 'Save PIN and edit' : 'Unlock editing'),
+      h('button', { class: 'btn primary big', type: 'button', onclick: submit }, creating ? 'Save PIN' : (then ? 'Open' : 'Unlock editing')),
       !creating ? h('p', { class: 'small muted' }, 'Forgot it? Whoever runs this site can reset it in Settings.') : null,
       h('button', { class: 'btn big', type: 'button', onclick: closeModal }, 'Cancel'));
   }
@@ -475,6 +535,28 @@
   function fillsLeft() {
     const f = LS.get('gl-fills', {});
     return Math.max(0, 3 - (f.day === todayISO() ? f.count : 0));
+  }
+  // Reads a product page. Returns { ok: true, item } or { ok: false, message }.
+  async function smartFill(url) {
+    if (S.demo && fillsLeft() === 0) return { ok: false, message: "You've used today's 3 demo smart fills. You can still type the details in below." };
+    let result;
+    try {
+      const r = await fetch('/api/smart-fill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+      result = await r.json();
+    } catch (e) { result = { ok: false, reason: 'error' }; }
+    if (S.demo && result.reason !== 'not_configured' && result.reason !== 'limit') {
+      const f = LS.get('gl-fills', {});
+      LS.set('gl-fills', { day: todayISO(), count: (f.day === todayISO() ? f.count : 0) + 1 });
+    }
+    if (result.ok) return result;
+    const store = result.store || storeName(url);
+    const messages = {
+      blocked: store + " blocked us from reading this page. That's the store's limit, not a problem with your link. Fill in the details below.",
+      limit: "Smart fill has hit today's limit. Fill in the details below, or try again tomorrow.",
+      not_configured: "Smart fill isn't set up on this site yet. Fill in the details below.",
+      unreadable: "We opened the page at " + store + " but couldn't find the item details. Fill them in below."
+    };
+    return { ok: false, message: messages[result.reason] || "Smart fill didn't work this time. Fill in the details below." };
   }
   function itemDialog(existing, list) {
     const editable = S.data.lists.filter((l) => S.adminPass || (ownsList(l) && S.pins[S.viewer]));
@@ -546,39 +628,19 @@
     fillBtn.addEventListener('click', async () => {
       const url = httpsOrNull(link.value);
       if (!url) { say('warn', 'Paste a full link that starts with https:// first.'); return; }
-      if (S.demo && fillsLeft() === 0) { say('warn', "You've used today's 3 demo smart fills. You can still type the details in below."); return; }
       fillBtn.disabled = true; status.textContent = ''; status.append(h('div', { class: 'small muted' }, 'Reading the page…'));
-      let result;
-      try {
-        const r = await fetch('/api/smart-fill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
-        result = await r.json();
-      } catch (e) { result = { ok: false, reason: 'error' }; }
-      fillBtn.disabled = false;
-      if (S.demo && result.reason !== 'not_configured' && result.reason !== 'limit') {
-        const f = LS.get('gl-fills', {});
-        LS.set('gl-fills', { day: todayISO(), count: (f.day === todayISO() ? f.count : 0) + 1 });
-        drawFillInfo();
-      }
-      if (result.ok) {
-        const d = result.item;
-        if (d.title) title.value = d.title;
-        if (d.price != null) price.value = money(d.price);
-        was.value = d.was_price != null ? money(d.was_price) : '';
-        ends.value = d.sale_ends || '';
-        if (d.note) note.value = d.note;
-        if (httpsOrNull(d.image_url)) imageUrl = httpsOrNull(d.image_url);
-        drawPhoto(); drawOff();
-        say('ok', 'Filled in from the link. Check the details, then save.');
-        return;
-      }
-      const store = result.store || storeName(url);
-      const messages = {
-        blocked: store + " blocked us from reading this page. That's the store's limit, not a problem with your link. Fill in the details below.",
-        limit: "Smart fill has hit today's limit. Fill in the details below, or try again tomorrow.",
-        not_configured: "Smart fill isn't set up on this site yet. Fill in the details below.",
-        unreadable: "We opened the page at " + store + " but couldn't find the item details. Fill them in below."
-      };
-      say('warn', messages[result.reason] || "Smart fill didn't work this time. Fill in the details below.");
+      const result = await smartFill(url);
+      fillBtn.disabled = false; drawFillInfo();
+      if (!result.ok) { say('warn', result.message); return; }
+      const d = result.item;
+      if (d.title) title.value = d.title;
+      if (d.price != null) price.value = money(d.price);
+      was.value = d.was_price != null ? money(d.was_price) : '';
+      ends.value = d.sale_ends || '';
+      if (d.note) note.value = d.note;
+      if (httpsOrNull(d.image_url)) imageUrl = httpsOrNull(d.image_url);
+      drawPhoto(); drawOff();
+      say('ok', 'Filled in from the link. Check the details, then save.');
     });
 
     const save = async () => {
@@ -691,11 +753,16 @@
       claim ? h('div', { class: 'strip bought' }, icon('check'),
         h('span', { class: 'grow' }, claim.name ? 'Bought by ' + claim.name : 'Bought',
           claim.note ? h('span', { class: 'rest' }, ' · ' + claim.note) : null),
-        mine ? h('button', { class: 'linkbtn', type: 'button', onclick: async () => {
+        mine ? h('button', { class: 'linkbtn', type: 'button', onclick: async (e) => {
+          // Once it's ordered, money may be spent: ask first, and keep the gift in the Giving list.
+          const gift = TK.giftForItem(item.id); const b = e.currentTarget;
+          if (gift && !['idea', 'to_buy'].includes(gift.status) && !b.dataset.sure) {
+            b.dataset.sure = '1'; b.textContent = 'Tap again (it stays in your Giving list)'; return;
+          }
           const ok = await guard(S.store.unclaim(item.id, tokens()[item.id]));
           if (ok === null) return;
           const t = tokens(); delete t[item.id]; LS.set('gl-tokens', t);
-          await refresh(); render();
+          await refresh(); if (S.tracker) await TK.load(); render();
         } }, 'Undo') : null) : null,
       editing ? h('div', { class: 'edit-row' },
         h('button', { class: 'btn sm', type: 'button', onclick: () => itemDialog(item, list) }, 'Edit'),
@@ -755,13 +822,30 @@
     return out;
   }
 
-  function listScreen() {
-    const list = listById(S.listId);
-    const head = h('div', { class: 'stack topbar', style: 'gap:0;padding:0 4px' },
+  function topbar() {
+    return h('div', { class: 'stack topbar', style: 'gap:0;padding:0 4px' },
       h('h1', null, S.data.settings.title),
       h('div', { class: 'viewing' },
         h('span', { class: 'muted' }, "You're viewing as ", h('strong', null, viewerName())),
         h('button', { class: 'linkbtn', type: 'button', onclick: () => { S.screen = 'entry'; S.editing = false; render(); } }, 'Change who I am')));
+  }
+  // Switches between the wish lists and the viewer's own Giving list (which needs their PIN).
+  function nav() {
+    if (!S.trackerReady || S.viewer === 'guest') return null;
+    const openTracker = async () => { if (await TK.load()) { S.screen = 'tracker'; S.editing = false; } };
+    const go = async (screen) => {
+      if (screen === S.screen) return;
+      if (screen === 'list') { S.screen = 'list'; render(); return; }
+      if (!S.pins[S.viewer]) { pinDialog(openTracker); return; }
+      await openTracker(); render();
+    };
+    const tab = (screen, glyph, label) => h('button', { class: 'nav-btn', type: 'button', 'aria-pressed': String(S.screen === screen), onclick: () => go(screen) }, icon(glyph), label);
+    return h('div', { class: 'nav', role: 'group', 'aria-label': 'Section' }, tab('list', 'gift', 'Wish lists'), tab('tracker', 'check', "Gifts I'm giving"));
+  }
+
+  function listScreen() {
+    const list = listById(S.listId);
+    const head = [topbar(), nav()];
     if (!list) return h('div', { class: 'stack' }, demoBar(), head, h('p', { class: 'empty' }, 'No lists yet. Whoever runs this site can add one in Settings.'));
 
     const mine = ownsList(list);
@@ -897,7 +981,10 @@
 
   function render() {
     const keep = document.activeElement && document.activeElement.id;
-    const screen = S.screen === 'settings' && S.draft ? settingsScreen() : S.screen === 'list' && S.viewer ? listScreen() : entryScreen();
+    if (S.screen === 'tracker' && !S.tracker) S.screen = 'list';
+    const screen = S.screen === 'settings' && S.draft ? settingsScreen()
+      : S.screen === 'tracker' && S.viewer && S.viewer !== 'guest' && S.tracker ? TK.screen()
+      : (S.screen === 'list' || S.screen === 'tracker') && S.viewer ? listScreen() : entryScreen();
     $app.textContent = '';
     $app.append(screen);
     if (keep) { const el = document.getElementById(keep); if (el && $app.contains(el)) el.focus(); }
@@ -915,7 +1002,7 @@
     S.smartFillReady = !!cfg.smartFill;
     S.store = S.demo ? demoStore() : liveStore(cfg);
     try {
-      await refresh();
+      [S.trackerReady] = await Promise.all([S.store.trackerReady(), refresh()]);
     } catch (e) {
       $app.textContent = '';
       $app.append(h('p', { class: 'empty' }, "Couldn't load the lists. Refresh the page to try again."));
@@ -925,8 +1012,9 @@
     render();
     // Pick up other people's ticks without a manual refresh.
     setInterval(async () => {
-      if (S.screen !== 'list' || $modal.firstChild || S.editing || document.hidden) return;
-      try { await refresh(); render(); } catch (e) { /* try again next time */ }
+      if ((S.screen !== 'list' && S.screen !== 'tracker') || $modal.firstChild || S.editing || document.hidden) return;
+      if (document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) return;
+      try { await refresh(); if (S.screen === 'tracker') await TK.load(); render(); } catch (e) { /* try again next time */ }
     }, 30000);
     let lastWidth = window.innerWidth;
     window.addEventListener('resize', () => {
@@ -935,5 +1023,12 @@
       if (S.screen === 'list' && !$modal.firstChild) render();
     });
   }
+
+  // What tracker.js gets to work with.
+  const GL = {
+    h, icon, S, LS, newId, money, parseMoney, httpsOrNull, imageOrNull, todayISO, openModal, closeModal, toast, fail, guard,
+    person, refresh, render, smartFill, demoBar, topbar, nav, STATUS_TEXT
+  };
+  const TK = window.GLTracker(GL);
   start();
 })();
