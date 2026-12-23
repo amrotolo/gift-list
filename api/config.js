@@ -12,6 +12,9 @@ module.exports = (req, res) => {
     mode: demo ? 'demo' : 'live',
     supabaseUrl: demo ? null : url,
     supabaseAnonKey: demo ? null : key,   // the anon key is meant to be public
-    smartFill: !!process.env.ANTHROPIC_API_KEY
+    smartFill: !!process.env.ANTHROPIC_API_KEY,
+    // true when this site can take the one-time unlock payment (see api/checkout.js)
+    unlock: !demo && !!process.env.STRIPE_SECRET_KEY,
+    unlockPrice: '$' + ((parseInt(process.env.UNLOCK_PRICE_CENTS, 10) || 500) / 100).toFixed(2).replace(/\.00$/, '')
   });
 };

@@ -1,14 +1,20 @@
-# Gift List
+# Gift Master
 
-A shared gift list for families and friends. People post what they'd like, gift-givers tick items off, and **the people with a list never see what has been bought for them**.
+Wish lists, a gift tracker and Secret Santa in one place, for families and friends. People post what they'd like, gift-givers tick items off and keep track of what they're buying, and **nobody ever sees what is being bought for them**.
 
-Nobody needs an account. You share one link.
+Nobody needs an account. You share one link. It runs on free plans (Vercel and Supabase), and you can host your own copy by following the steps below.
+
+(This project started as Gift List; the repository still has that name.)
 
 **[Try the live demo](https://gift-list-demo.vercel.app)**. Changes you make there are saved only in your own browser.
 
 | Who are you? | A list | Add an item | Settings |
 |---|---|---|---|
 | ![Entry screen](docs/entry.png) | ![List screen](docs/list.png) | ![Add item screen](docs/add-item.png) | ![Settings screen](docs/settings.png) |
+
+| Home, in December | Secret Santa |
+|---|---|
+| ![Home screen](docs/home.png) | ![Secret Santa screen](docs/santa.png) |
 
 ## Why I built it
 
@@ -47,7 +53,8 @@ Click **Fork** at the top of this page. You now have your own copy under your Gi
 5. Do the same with [`supabase/wishlists.sql`](supabase/wishlists.sql) (it needs `tracker.sql` first). This adds occasions to lists and keeps purchases on your own list from being sent to your browser. You can skip this one too, and the site works as it did before.
 6. Do the same with [`supabase/santa.sql`](supabase/santa.sql) (it needs the three files above first). This adds Secret Santa. You can skip it, and the Secret Santa link simply doesn't appear.
 7. Do the same with [`supabase/seasons.sql`](supabase/seasons.sql). This adds the home screen, optional birthdays and the "Lately" feed. You can skip it, and people land on the wish lists as before.
-8. Open **Project Settings**, then **API**. Keep this page open. You'll need two values from it in the next step:
+8. Optional: [`supabase/plan.sql`](supabase/plan.sql), only if you want a free version with a paid unlock. See [A free version with a one-time unlock](#a-free-version-with-a-one-time-unlock-optional). Without it, nothing is limited.
+9. Open **Project Settings**, then **API**. Keep this page open. You'll need two values from it in the next step:
    - the **Project URL**
    - the **anon public** key
 
@@ -101,6 +108,35 @@ These need [`supabase/wishlists.sql`](supabase/wishlists.sql), run once in the S
 - **"Being bought" and "Bought".** A tracked claim shows as "Being bought by …" until its giver marks it ordered or bought in the tracker, then as "Bought by …".
 - **Track it later.** If you marked something as bought without tracking, a **Track it** link on that item adds it to your Giving list from the same browser.
 
+## A free version with a one-time unlock (optional)
+
+Your own copy is unlimited, and stays that way unless you do the steps here. They are for running a copy where lists are free up to 5 things each, with one payment of about $5 to take the limit off for good.
+
+How it works: the limit lives in the database, so it can't be skipped from the browser. Paying happens on Stripe's own page. When a payment goes through, Stripe tells your server, and only the server can unlock the site.
+
+1. Run [`supabase/plan.sql`](supabase/plan.sql) in the Supabase SQL editor. On its own this changes nothing.
+2. To switch the limit on, run `update public.gm_plan set mode = 'free';` in the same editor. (`set mode = 'unlimited'` switches it back off.)
+3. Create a [Stripe](https://stripe.com) account. In Stripe, open **Developers**, then **API keys**, and copy the **Secret key**.
+4. In Stripe, open **Developers**, then **Webhooks**, and add an endpoint with the address `https://your-site/api/stripe-webhook` and the event `checkout.session.completed`. Copy its **Signing secret**.
+5. In Supabase, open **Project Settings**, then **API**, and copy the **service_role** key. Treat it like a password: it goes only into Vercel, never into the code.
+6. In Vercel, open your project's **Settings**, then **Environment Variables**, and add:
+
+   | Name | Value |
+   |---|---|
+   | `STRIPE_SECRET_KEY` | the Secret key from step 3 |
+   | `STRIPE_WEBHOOK_SECRET` | the Signing secret from step 4 |
+   | `SUPABASE_SERVICE_ROLE_KEY` | the service_role key from step 5 |
+   | `UNLOCK_PRICE_CENTS` | optional; `500` (five dollars) if you leave it out |
+
+7. Redeploy. When a list reaches 5 things, **Add an item** offers the unlock.
+
+Things to know:
+
+- The limit and the unlock are **per site**. One copy of this app is one group of people; unlocking it unlocks every list in it. This app doesn't host many separate groups in one copy.
+- Things already on a list are never removed, and editing or deleting them always works. Only adding a 6th is held back.
+- Secret Santa wishes and the giving tracker are not limited.
+- Try the whole flow with Stripe's test keys before using live ones.
+
 ## Smart fill (optional)
 
 Smart fill reads a product page and uses one small Claude call to pick out the item's details. It costs a little per use, so it's off until you add a key.
@@ -126,7 +162,7 @@ Optional settings, all environment variables:
 
 ## Demo mode
 
-If `SUPABASE_URL` and `SUPABASE_ANON_KEY` aren't set, the app runs in demo mode: it loads sample lists, and every change is saved only in that visitor's browser. Nobody else sees it. A "Reset" link restores the sample data. The demo admin passcode is `1234`.
+If `SUPABASE_URL` and `SUPABASE_ANON_KEY` aren't set, the app runs in demo mode: it loads sample lists, and every change is saved only in that visitor's browser. Nobody else sees it. A "Reset" link restores the sample data. The demo admin passcode is `1234`. The demo covers every part of the app: wish lists, the giving tracker, the home screen, and a sample Secret Santa at `/family-secret-santa` (organizer passcode `1234`). The demo is never limited to 5 things.
 
 To host a public demo with smart fill, set `DEMO_MODE=1`, add an `ANTHROPIC_API_KEY` (use a separate key with a low spend limit), and add the two Supabase variables so the daily smart fill counters are stored reliably. In demo mode the database is used only for those counters.
 
@@ -200,6 +236,8 @@ santa.js            Secret Santa: its screens and its half of both data stores
 home.js             the home screen that follows the season, and its half of both data stores
 api/config.js       tells the page whether to run in demo or live mode
 api/smart-fill.js   reads a product page and asks Claude for the item details
+api/checkout.js     starts the one-time unlock payment on Stripe's page (optional)
+api/stripe-webhook.js  hears from Stripe when a payment goes through, and unlocks the site (optional)
 api/keep-alive.js   one tiny daily database call, so a free Supabase project doesn't pause
 vercel.json         tells Vercel to call keep-alive once a day, and to serve the app at Secret Santa links
 supabase/schema.sql the wish-list tables and the functions that guard them
@@ -207,6 +245,7 @@ supabase/tracker.sql the giving tracker's tables and functions (run after schema
 supabase/wishlists.sql  occasions for lists and viewer-aware wish lists (run after tracker.sql)
 supabase/santa.sql  Secret Santa's tables and functions (run after wishlists.sql)
 supabase/seasons.sql  birthdays and the feed for the home screen (run last)
+supabase/plan.sql   the free version's 5-item limit and the unlock (optional)
 supabase/santa-copy.sql  one-time copy from the older stand-alone Secret Santa app (optional)
 docs/santa-forward.json  redirects for the older Secret Santa site, to send its links here
 dev-server.js       a tiny local server for trying it on your computer

@@ -16,6 +16,7 @@ http.createServer((req, res) => {
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
       try { req.body = raw ? JSON.parse(raw) : {}; } catch (e) { req.body = {}; }
+      req.rawBody = raw;
       res.status = (code) => { res.statusCode = code; return res; };
       res.json = (obj) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(obj)); };
       Promise.resolve(require(file)(req, res)).catch(() => { res.statusCode = 500; res.end('Error'); });

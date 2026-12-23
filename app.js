@@ -154,6 +154,8 @@
     let scoped = true;
     return Object.assign(TK.live(rpc), SA.live(rpc), HM.live(rpc), {
       wishReady: () => scoped,
+      // The free version's limit, if supabase/plan.sql has been run and this site is on it. Null means unlimited.
+      planGet: () => rpc('gm_plan_get').catch(() => null),
       // Has supabase/tracker.sql been run on this database? Until it has, the Giving side stays hidden.
       trackerReady: () => rpc('gm_get', { p_auth: {} }).then(() => true, () => false),
       getState: (viewer) => (scoped
@@ -220,6 +222,7 @@
     const api = Object.assign({}, tracker, SA.demo(load, save), HM.demo(load, save), {
       trackerReady() { return true; },
       wishReady() { return true; },
+      planGet() { return null; },   // the demo is never limited
       // Like the database, this leaves out what has been bought on the viewer's own lists.
       getState(viewer) {
         const d = load();
@@ -666,6 +669,43 @@
     };
     return { ok: false, message: messages[result.reason] || "Smart fill didn't work this time. Fill in the details below." };
   }
+  // On the free version, a list holds a set number of things until the site is unlocked.
+  const freeLimit = () => (S.plan && S.plan.limit != null ? S.plan.limit : null);
+  const listIsFull = (list) => freeLimit() !== null && S.data.items.filter((i) => i.list_id === list.id).length >= freeLimit();
+  function unlockDialog() {
+    const err = h('div', { class: 'error', role: 'alert' });
+    const pay = async (e) => {
+      const b = e.currentTarget; b.disabled = true; err.textContent = '';
+      try {
+        const r = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const out = await r.json();
+        if (r.ok && httpsOrNull(out.url)) { location.href = out.url; return; }
+        err.textContent = out.error || "Couldn't start the payment. Please try again.";
+      } catch (x) { err.textContent = "Couldn't reach the server. Check your connection and try again."; }
+      b.disabled = false;
+    };
+    openModal('This list is full',
+      h('div', { class: 'row between' }, h('h2', null, 'This list is full'), h('button', { class: 'linkbtn', type: 'button', onclick: closeModal }, 'Close')),
+      h('p', null, 'The free version holds ' + freeLimit() + ' things on each list. Unlocking takes the limit off every list on this site, for good.'),
+      S.unlockReady
+        ? [h('div', { class: 'notice' }, icon('check'), h('span', null, 'One payment of ' + S.unlockPrice + '. No subscription, and nobody needs an account. You pay on Stripe\'s secure page.')),
+          err,
+          h('button', { class: 'btn primary big', type: 'button', onclick: pay }, 'Unlock for ' + S.unlockPrice)]
+        : h('div', { class: 'notice warn' }, icon('alert'), h('span', null, 'Whoever runs this site can unlock it. You can still edit or remove things to make room.')));
+  }
+  // After paying, Stripe sends the visitor back with ?unlocked=1. The unlock itself arrives
+  // separately (Stripe tells the server), so wait a few seconds for it to land.
+  async function finishUnlock() {
+    if (!/[?&]unlocked=1/.test(location.search)) return;
+    history.replaceState(null, '', location.pathname);
+    for (let i = 0; i < 8; i++) {
+      S.plan = await S.store.planGet().catch(() => S.plan);
+      if (!S.plan || S.plan.unlocked) { toast('Thank you! Every list here is now unlimited.'); render(); return; }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    toast('Your payment went through. The unlock is taking a moment; refresh the page shortly.');
+  }
+
   function itemDialog(existing, list) {
     const editable = S.data.lists.filter((l) => S.adminPass || (ownsList(l) && S.pins[S.viewer]));
     const it = existing || {};
@@ -982,9 +1022,11 @@
       demoBar(), head, listSwitcher(),
       list.occasion ? h('div', { class: 'small muted', style: 'padding:0 4px' }, 'For ' + list.occasion) : null,
       mine ? h('div', { class: 'notice' }, icon('hidden'), h('span', null, "This is your list, so we're hiding what has been bought.")) : null,
+      editing && freeLimit() !== null ? h('div', { class: 'small muted', style: 'padding:0 4px' },
+        Math.min(items.length, freeLimit()) + ' of ' + freeLimit() + ' free things used on this list.') : null,
       canUnlock ? (editing
         ? h('div', { class: 'row' },
-          h('button', { class: 'btn dashed grow', type: 'button', onclick: () => itemDialog(null, list) }, icon('plus'), 'Add an item'),
+          h('button', { class: 'btn dashed grow', type: 'button', onclick: () => (listIsFull(list) ? unlockDialog() : itemDialog(null, list)) }, icon('plus'), 'Add an item'),
           S.wishReady ? h('button', { class: 'btn', type: 'button', onclick: () => occasionDialog(list) }, 'Occasion') : null,
           h('button', { class: 'btn', type: 'button', onclick: () => { S.editing = false; render(); } }, 'Done'))
         : h('button', { class: 'btn', type: 'button', onclick: () => { if (authFor(list)) { S.editing = true; render(); } else pinDialog(); } },
@@ -1131,6 +1173,7 @@
     } catch (e) { /* no server (for example, opened as a file): stay in demo mode */ }
     S.demo = !(cfg.mode === 'live' && cfg.supabaseUrl && cfg.supabaseAnonKey);
     S.smartFillReady = !!cfg.smartFill;
+    S.unlockReady = !!cfg.unlock; S.unlockPrice = cfg.unlockPrice || '$5';
     S.store = S.demo ? demoStore() : liveStore(cfg);
     // An address like /2026-doggos is a Secret Santa; / is the wish lists and gift tracker.
     S.route = SA.slugFromAddress();
@@ -1141,7 +1184,7 @@
     });
     try {
       if (S.route) await SA.load();
-      else [S.trackerReady, S.santaReady, S.homeReady] = await Promise.all([S.store.trackerReady(), S.store.santaReady(), S.store.homeReady(), refresh()]);
+      else [S.trackerReady, S.santaReady, S.homeReady, S.plan] = await Promise.all([S.store.trackerReady(), S.store.santaReady(), S.store.homeReady(), S.store.planGet(), refresh()]);
     } catch (e) {
       $app.textContent = '';
       $app.append(h('p', { class: 'empty' }, "Couldn't load the lists. Refresh the page to try again."));
@@ -1150,6 +1193,7 @@
     S.screen = S.viewer ? 'list' : 'entry';
     if (!S.route && S.viewer) { S.listId = S.listId || defaultList(); await goHome(); }
     render();
+    if (!S.route) finishUnlock();
     // Pick up other people's ticks without a manual refresh.
     setInterval(async () => {
       if (S.route) {
