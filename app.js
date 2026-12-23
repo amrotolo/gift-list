@@ -147,11 +147,16 @@
     const base = cfg.supabaseUrl.replace(/\/$/, '') + '/rest/v1/rpc/';
     const headers = { apikey: cfg.supabaseAnonKey, Authorization: 'Bearer ' + cfg.supabaseAnonKey, 'Content-Type': 'application/json' };
     const rpc = (fn, body) => fetch(base + fn, { method: 'POST', headers, body: JSON.stringify(body || {}) })
-      .then((r) => { if (!r.ok) throw new Error(fn + ' failed: ' + r.status); return r.json(); });
+      .then((r) => { if (!r.ok) { const e = new Error(fn + ' failed: ' + r.status); e.missing = r.status === 404; throw e; } return r.json(); });
+    // Until supabase/wishlists.sql has been run, fall back to the older call that sends everything.
+    let scoped = true;
     return Object.assign(TK.live(rpc), {
+      wishReady: () => scoped,
       // Has supabase/tracker.sql been run on this database? Until it has, the Giving side stays hidden.
       trackerReady: () => rpc('gm_get', { p_auth: {} }).then(() => true, () => false),
-      getState: () => rpc('gl_get_state'),
+      getState: (viewer) => (scoped
+        ? rpc('gm_state', { p_viewer: viewer || null }).catch((e) => { if (!e.missing) throw e; scoped = false; return rpc('gl_get_state'); })
+        : rpc('gl_get_state')),
       claim: (item, name, note, token) => rpc('gl_claim', { p_item: item, p_name: name, p_note: note, p_token: token }),
       unclaim: (item, token) => rpc('gl_unclaim', { p_item: item, p_token: token }),
       adminInit: (pass) => rpc('gl_admin_init', { p_pass: pass }),
@@ -170,13 +175,15 @@
   function demoSeed() {
     const item = (id, list, title, price, was, ends, note, claim, group) =>
       ({ id, list_id: list, title, url: 'https://example.com/', image_url: null, price, was_price: was, sale_ends: ends, note, claim: claim || null, group_id: group || null });
+    const tracker = TK.demoSeed(); const occ = tracker.occasions[0].id;
     return {
+      tracker,
       settings: { title: 'Holiday gift lists', currency: '$', smart_fill: true, admin: '1234' },
       people: [{ id: 'alex', name: 'Alex', pin: null }, { id: 'sam', name: 'Sam', pin: null }],
       lists: [
-        { id: 'alex', name: 'Alex', owners: ['alex'] },
-        { id: 'sam', name: 'Sam', owners: ['sam'] },
-        { id: 'both', name: 'Alex & Sam', owners: ['alex', 'sam'] }
+        { id: 'alex', name: 'Alex', owners: ['alex'], occasion_id: occ },
+        { id: 'sam', name: 'Sam', owners: ['sam'], occasion_id: occ },
+        { id: 'both', name: 'Alex & Sam', owners: ['alex', 'sam'], occasion_id: occ }
       ],
       items: [
         item('d1', 'alex', 'Portable Bluetooth speaker', 60, 80, todayISO(0), 'Black', null),
@@ -193,7 +200,7 @@
     };
   }
   function demoStore() {
-    const load = () => LS.get(DEMO_KEY, null) || demoSeed();
+    const load = () => { const d = LS.get(DEMO_KEY, null) || demoSeed(); if (!d.tracker) d.tracker = TK.demoSeed(); return d; };
     const save = (d) => LS.set(DEMO_KEY, d);
     const canEdit = (d, listId, auth) => {
       if (auth && 'admin' in auth) return auth.admin === d.settings.admin ? 'ok' : 'bad';
@@ -210,14 +217,47 @@
     const tracker = TK.demo(load, save);
     const api = Object.assign({}, tracker, {
       trackerReady() { return true; },
-      getState() {
+      wishReady() { return true; },
+      // Like the database, this leaves out what has been bought on the viewer's own lists.
+      getState(viewer) {
         const d = load();
+        const owned = (listId) => ((d.lists.find((l) => l.id === listId) || {}).owners || []).includes(viewer);
+        const claimOf = (i) => {
+          if (!i.claim || owned(i.list_id)) return null;
+          const gift = d.tracker.gifts.find((g) => g.list_item_id === i.id);
+          return { name: i.claim.name, note: i.claim.note, tracked: !!gift, status: gift && ['idea', 'to_buy'].includes(gift.status) ? 'claimed' : 'bought' };
+        };
         return {
           settings: { title: d.settings.title, currency: d.settings.currency, smart_fill: d.settings.smart_fill, has_admin: true },
           people: d.people.map((p) => ({ id: p.id, name: p.name, has_pin: !!p.pin })),
-          lists: d.lists,
-          items: d.items.map((i) => Object.assign({}, i, { claim: i.claim ? { name: i.claim.name, note: i.claim.note } : null }))
+          occasions: d.tracker.occasions,
+          lists: d.lists.map((l) => Object.assign({}, l, { occasion_id: l.occasion_id || null,
+            occasion: (d.tracker.occasions.find((o) => o.id === l.occasion_id) || {}).name || null })),
+          items: d.items.map((i) => Object.assign({}, i, { claim: claimOf(i) }))
         };
+      },
+      listOccasion(auth, listId, occasion, fresh) {
+        const d = load();
+        const status = canEdit(d, listId, auth);
+        if (status !== 'ok') return { status };
+        const list = d.lists.find((l) => l.id === listId);
+        if (occasion && !d.tracker.occasions.some((o) => o.id === occasion)) return { status: 'invalid' };
+        let removed = 0;
+        if (fresh) {
+          const current = d.tracker.occasions.find((o) => o.id === list.occasion_id);
+          if (!current || !current.on_date || current.on_date > todayISO()) return { status: 'early' };
+          const mine = d.items.filter((i) => i.list_id === listId);
+          const bought = mine.filter((i) => { const g = d.tracker.gifts.find((x) => x.list_item_id === i.id); return i.claim && (!g || !['idea', 'to_buy'].includes(g.status)); });
+          const gone = mine.filter((i) => bought.includes(i) || (i.group_id && bought.some((b) => b.group_id === i.group_id)));
+          removed = gone.length;
+          d.items = d.items.filter((i) => !gone.includes(i));
+          gone.forEach((i) => tracker.claimRemoved(d, i.id, false));
+          d.items.filter((i) => i.list_id === listId && i.claim).forEach((i) => { i.claim = null; tracker.claimRemoved(d, i.id, true); });
+          tidyGroups(d);
+        }
+        list.occasion_id = occasion || null;
+        save(d);
+        return { status: 'ok', removed, kept: d.items.filter((i) => i.list_id === listId).length };
       },
       claim(itemId, name, note, token) {
         const d = load(); const it = d.items.find((i) => i.id === itemId);
@@ -240,7 +280,8 @@
         d.settings.smart_fill = !!cfg.smart_fill;
         if (cfg.new_pass) d.settings.admin = cfg.new_pass;
         d.people = cfg.people.map((p) => ({ id: p.id, name: p.name, pin: (d.people.find((o) => o.id === p.id) || {}).pin || null }));
-        d.lists = cfg.lists.map((l) => ({ id: l.id, name: l.name, owners: l.owners.filter((o) => d.people.some((p) => p.id === o)) }));
+        d.lists = cfg.lists.map((l) => ({ id: l.id, name: l.name, owners: l.owners.filter((o) => d.people.some((p) => p.id === o)),
+          occasion_id: (d.lists.find((o) => o.id === l.id) || {}).occasion_id || null }));
         d.items.filter((i) => !d.lists.some((l) => l.id === i.list_id)).forEach((i) => tracker.claimRemoved(d, i.id, false));
         d.items = d.items.filter((i) => d.lists.some((l) => l.id === i.list_id));
         save(d); return 'ok';
@@ -313,6 +354,7 @@
     listId: null,
     screen: 'entry',         // 'entry' | 'list' | 'tracker' | 'settings'
     trackerReady: false,     // true when the database has the giving tracker's tables
+    wishReady: false,        // true when the database hides purchases itself and knows about occasions
     tracker: null,           // the viewer's giving tracker, once their PIN has opened it
     adminPass: null,         // kept in memory only
     pins: {},                // person id -> PIN, kept in memory only
@@ -338,7 +380,8 @@
   }
 
   async function refresh() {
-    S.data = await S.store.getState();
+    S.data = await S.store.getState(S.viewer);
+    S.wishReady = S.store.wishReady();
     document.title = S.data.settings.title;
     if (S.viewer && S.viewer !== 'guest' && !person(S.viewer)) { S.viewer = null; LS.del('gl-viewer'); }
     if (!S.viewer) S.screen = 'entry';
@@ -362,7 +405,8 @@
     locked: 'Too many wrong tries. Wait 15 minutes and try again.',
     invalid: "Something in that form isn't valid. Check it and try again.",
     full: "That's the maximum allowed.",
-    unset: 'No code has been set yet.'
+    unset: 'No code has been set yet.',
+    early: "You can start a list fresh once the occasion it's for has passed."
   };
   function fail(status) { toast(STATUS_TEXT[status] || "That didn't work. Please try again."); }
   async function guard(promise) {
@@ -394,9 +438,11 @@
       h('button', { class: 'btn primary big', type: 'button', onclick: () => { closeModal(); enterAs(personId); } }, "Yes, I'm " + p.name),
       h('button', { class: 'btn big', type: 'button', onclick: closeModal }, 'No, go back'));
   }
-  function enterAs(viewer) {
+  async function enterAs(viewer) {
     S.viewer = viewer; LS.set('gl-viewer', viewer);
     S.pins = {}; S.editing = false; S.tracker = null;
+    // Load again as this viewer: the database leaves out what has been bought on their own list.
+    try { await refresh(); } catch (e) { toast("Couldn't reach the server. Check your connection and try again."); }
     S.listId = defaultList(); S.screen = 'list';
     render();
   }
@@ -528,6 +574,58 @@
       err,
       h('button', { class: 'btn primary big', type: 'button', onclick: submit }, creating ? 'Save passcode' : 'Open Settings'),
       h('button', { class: 'btn big', type: 'button', onclick: closeModal }, 'Cancel'));
+  }
+
+  // Says which occasion a list is for, and rolls the list over once that occasion has passed.
+  function occasionDialog(list) {
+    const occasions = S.data.occasions || [];
+    const current = occasions.find((o) => o.id === list.occasion_id);
+    const passed = !!current && !!current.on_date && current.on_date <= todayISO();
+    const canAdd = S.trackerReady && S.viewer !== 'guest' && !!S.pins[S.viewer];   // a new occasion needs a person's PIN
+    const sel = h('select', { id: 'lo-occasion' }, h('option', { value: '' }, 'No occasion'),
+      occasions.map((o) => h('option', { value: o.id, selected: o.id === list.occasion_id }, o.name)),
+      canAdd ? h('option', { value: '+' }, 'A new occasion…') : null);
+    const name = h('input', { id: 'lo-name', type: 'text', maxlength: '60', placeholder: "e.g. Sam's birthday" });
+    const date = h('input', { id: 'lo-date', type: 'date' });
+    const fresh = h('div', { class: 'stack', style: 'gap:8px' },
+      h('div', { class: 'field' }, h('label', { for: 'lo-name' }, 'Name'), name),
+      h('div', { class: 'field' }, h('label', { for: 'lo-date' }, 'Date (optional)'), date));
+    let startFresh = false;
+    const freshSwitch = h('button', { class: 'switch', type: 'button', role: 'switch', 'aria-checked': 'false', 'aria-label': 'Start the list fresh',
+      onclick: () => { startFresh = !startFresh; freshSwitch.setAttribute('aria-checked', String(startFresh)); warn.hidden = !startFresh; } }, h('span'));
+    const warn = h('div', { class: 'notice warn' }, icon('alert'), h('span', null,
+      'Starting fresh takes everything that was bought off the list, which shows you what you were given. Everything else stays, and gift-givers can pick from it again. This can’t be undone.'));
+    warn.hidden = true;
+    const freshRow = h('div', { class: 'setting-row' }, h('div', null, h('div', { class: 't' }, 'Start the list fresh'),
+      h('div', { class: 'small muted' }, 'For now that ' + (current || {}).name + ' is over')), freshSwitch);
+    const err = h('div', { class: 'error', role: 'alert' });
+    const draw = () => { fresh.hidden = sel.value !== '+'; };
+    sel.addEventListener('change', draw); draw();
+    const save = async () => {
+      err.textContent = '';
+      let id = sel.value;
+      if (id === '+') {
+        const n = name.value.trim();
+        if (!n) { err.textContent = 'Give the occasion a name.'; return; }
+        id = newId('o');
+        const made = await guard(S.store.occasionSave({ person: S.viewer, pin: S.pins[S.viewer] }, { id, name: n, on_date: date.value || null }));
+        if (made === null) return;
+        if (made !== 'ok') { err.textContent = STATUS_TEXT[made] || STATUS_TEXT.invalid; return; }
+      }
+      const r = await guard(S.store.listOccasion(authFor(list), list.id, id || null, startFresh));
+      if (r === null) return;
+      if (r.status !== 'ok') { err.textContent = STATUS_TEXT[r.status] || STATUS_TEXT.invalid; return; }
+      closeModal(); await refresh(); if (S.tracker) await TK.load(); render();
+      toast(startFresh ? r.removed + (r.removed === 1 ? ' bought item' : ' bought items') + ' taken off, ' + r.kept + ' carried over.' : 'Saved.');
+    };
+    openModal('Occasion',
+      h('div', { class: 'row between' }, h('h2', null, 'Occasion'), h('button', { class: 'linkbtn', type: 'button', onclick: closeModal }, 'Cancel')),
+      h('div', { class: 'field' }, h('label', { for: 'lo-occasion' }, 'What is ' + list.name + '’s list for?'), sel,
+        h('div', { class: 'small muted' }, 'Gifts claimed from this list are filed under this occasion in the giver’s Giving list.')),
+      fresh,
+      passed ? freshRow : current && current.on_date ? h('div', { class: 'small muted' }, 'After ' + current.name + ', come back here to start the list fresh for the next occasion.') : null,
+      warn, err,
+      h('button', { class: 'btn primary big', type: 'button', onclick: save }, 'Save'));
   }
 
   // ---------- add / edit an item ----------
@@ -736,6 +834,18 @@
       photo.addEventListener('error', () => photo.remove());   // no photo beats a broken one
     }
     const auth = authFor(list);
+    // A claim made from this browser without tracking can be added to the viewer's Giving list later.
+    const canTrack = claim && mine && claim.tracked === false && S.trackerReady && S.viewer !== 'guest' && !ownsList(list);
+    const trackIt = () => {
+      const attach = async () => {
+        const r = await guard(S.store.claimAttach({ person: S.viewer, pin: S.pins[S.viewer] }, item.id, tokens()[item.id], [], TK.currentOccasion()));
+        if (r === null) return;
+        if (r !== 'ok') { fail(r); return; }
+        toast('Added to your Giving list.');
+        await refresh(); if (S.tracker) await TK.load();
+      };
+      if (S.pins[S.viewer]) attach().then(render); else pinDialog(attach);
+    };
     const act = async (promise) => { const r = await guard(promise); if (r === null) return; if (r !== 'ok') fail(r); await refresh(); render(); };
 
     return h('div', { class: 'card item' + (claim || covered ? ' bought' : '') },
@@ -751,8 +861,9 @@
       claim || covered ? null : saleStrip(item),
       covered ? h('div', { class: 'strip bought' }, icon('check'), h('span', null, 'No longer needed: another option was bought')) : null,
       claim ? h('div', { class: 'strip bought' }, icon('check'),
-        h('span', { class: 'grow' }, claim.name ? 'Bought by ' + claim.name : 'Bought',
+        h('span', { class: 'grow' }, (claim.status === 'claimed' ? 'Being bought' : 'Bought') + (claim.name ? ' by ' + claim.name : ''),
           claim.note ? h('span', { class: 'rest' }, ' · ' + claim.note) : null),
+        canTrack ? h('button', { class: 'linkbtn', type: 'button', onclick: trackIt }, 'Track it') : null,
         mine ? h('button', { class: 'linkbtn', type: 'button', onclick: async (e) => {
           // Once it's ordered, money may be spent: ask first, and keep the gift in the Giving list.
           const gift = TK.giftForItem(item.id); const b = e.currentTarget;
@@ -854,10 +965,12 @@
     const items = S.data.items.filter((i) => i.list_id === list.id);
     return h('div', { class: 'stack' },
       demoBar(), head, listSwitcher(),
+      list.occasion ? h('div', { class: 'small muted', style: 'padding:0 4px' }, 'For ' + list.occasion) : null,
       mine ? h('div', { class: 'notice' }, icon('hidden'), h('span', null, "This is your list, so we're hiding what has been bought.")) : null,
       canUnlock ? (editing
         ? h('div', { class: 'row' },
           h('button', { class: 'btn dashed grow', type: 'button', onclick: () => itemDialog(null, list) }, icon('plus'), 'Add an item'),
+          S.wishReady ? h('button', { class: 'btn', type: 'button', onclick: () => occasionDialog(list) }, 'Occasion') : null,
           h('button', { class: 'btn', type: 'button', onclick: () => { S.editing = false; render(); } }, 'Done'))
         : h('button', { class: 'btn', type: 'button', onclick: () => { if (authFor(list)) { S.editing = true; render(); } else pinDialog(); } },
           icon('lock'), mine ? 'Edit my list' : 'Edit this list')) : null,

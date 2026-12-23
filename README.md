@@ -24,6 +24,7 @@ On Cyber Monday 2026, my wife and I wanted to send our Christmas lists to family
 - **Either/or groups.** Link two or more items when you only want one of them. They're shown together with an "OR" between them, and once one is bought the others are marked as no longer needed.
 - **Photos.** Smart fill picks up the store's photo when it can. You can also add your own, which the app shrinks to a small picture and saves with the item.
 - **A giving tracker.** Each person with a list also gets a private "Gifts I'm giving" side: who they're buying for, budgets, links, order and delivery status (including which place a gift was delivered to), and what still needs wrapping. See [The giving tracker](#the-giving-tracker).
+- **Lists for an occasion.** A list can say what it's for ("Christmas 2026"). When that day has passed, its owner can start it fresh: what was bought comes off, and everything else carries over to the next occasion. See [Wish lists and occasions](#wish-lists-and-occasions).
 - **A PIN per person.** Each list owner sets a PIN, and only that PIN (or the admin passcode) can change their list.
 - **Demo mode.** With no database connected, the app runs entirely in the visitor's browser with sample data.
 
@@ -41,6 +42,7 @@ Click **Fork** at the top of this page. You now have your own copy under your Gi
 2. Open **SQL Editor** in the left menu and click **New query**.
 3. Open [`supabase/schema.sql`](supabase/schema.sql) from this repository, copy everything in it, paste it into the editor and click **Run**. You should see "Success".
 4. Click **New query** again and do the same with [`supabase/tracker.sql`](supabase/tracker.sql). This adds the giving tracker. You can skip it: the wish lists work without it, and the tracker simply stays hidden.
+5. Do the same with [`supabase/wishlists.sql`](supabase/wishlists.sql) (it needs `tracker.sql` first). This adds occasions to lists and keeps purchases on your own list from being sent to your browser. You can skip this one too, and the site works as it did before.
 5. Open **Project Settings**, then **API**. Keep this page open. You'll need two values from it in the next step:
    - the **Project URL**
    - the **anon public** key
@@ -86,6 +88,15 @@ Anyone with a list can tap **Gifts I'm giving** and enter their PIN. It is the f
 
 If you set the site up before the tracker existed, run [`supabase/tracker.sql`](supabase/tracker.sql) once in the Supabase SQL editor. It only adds new tables (their names start with `gm_`) and one trigger; nothing existing is changed. Until you run it, the tracker stays hidden and everything else works as before.
 
+## Wish lists and occasions
+
+These need [`supabase/wishlists.sql`](supabase/wishlists.sql), run once in the Supabase SQL editor after `tracker.sql`. It adds one column and a few functions, and changes no existing rows. Until you run it, the site works as before and these extras stay hidden.
+
+- **A list is for an occasion.** While editing a list, tap **Occasion** and pick one, or make a new one with a date. The occasion shows under the list's name, and gifts claimed from the list are filed under it in the giver's tracker.
+- **Starting fresh.** Once the occasion's date has passed, the same screen offers **Start the list fresh**. Everything that was bought comes off the list (along with the other options in its either/or group). Wishes nobody bought stay, and so do ones that were claimed but never ordered, which become available again. The app won't do this before the date, because it shows you what you were given.
+- **"Being bought" and "Bought".** A tracked claim shows as "Being bought by …" until its giver marks it ordered or bought in the tracker, then as "Bought by …".
+- **Track it later.** If you marked something as bought without tracking, a **Track it** link on that item adds it to your Giving list from the same browser.
+
 ## Smart fill (optional)
 
 Smart fill reads a product page and uses one small Claude call to pick out the item's details. It costs a little per use, so it's off until you add a key.
@@ -130,8 +141,8 @@ Then open `http://localhost:3000`. With no environment variables set, it runs in
 This app is built for people who trust each other. It keeps surprises from being spoiled by accident. It is not built to stop someone determined to peek.
 
 - **Picking who you are is on the honor system.** Anyone can tap any name. The confirmation step exists to prevent honest mistakes.
-- **Purchases are hidden by the page, not by the server.** The server doesn't know who is looking, so it sends purchase information to every visitor and the page hides it on your own list. A technical person could find it in their browser's developer tools.
-- **The giving tracker is hidden by the server.** Unlike wish-list purchases, tracker gifts are only ever sent to the people giving them, after their PIN is checked. The person a gift is for can't load it, even with their own PIN, and neither can the admin passcode. One gap remains: a gift claimed from a wish list still leaves the usual purchase mark on that list, which is hidden by the page only (see above).
+- **Purchases on your own list aren't sent to you.** With `wishlists.sql` in place, the page tells the server who you picked and the server leaves out what has been bought on your own lists, so it is no longer sitting in your browser. This is still the honor system, not a lock: the server takes your word for who you are, so someone determined could ask as a guest and see it. Closing that needs real sign-in. Without `wishlists.sql`, purchase information is sent to every visitor and hidden by the page only.
+- **The giving tracker is hidden by the server.** Unlike wish-list purchases, tracker gifts are only ever sent to the people giving them, after their PIN is checked. The person a gift is for can't load it, even with their own PIN, and neither can the admin passcode. One gap remains: a gift claimed from a wish list still leaves the usual purchase mark on that list, which is protected only as described above.
 - **A PIN is a light lock.** Four to eight digits, with a 15-minute lockout after five wrong tries, is right for a family and wrong for strangers. Don't put this on the open internet for people you don't know.
 - **Editing is protected for real.** The database tables can't be read or written directly. Every change goes through a database function that checks the admin passcode or the owner's PIN. Passcodes and PINs are stored hashed, and five wrong tries locks that code for 15 minutes.
 - **Undo is tied to the device.** Whoever marks an item as bought can undo it from the same browser. Nobody else can.
@@ -153,6 +164,7 @@ api/keep-alive.js   one tiny daily database call, so a free Supabase project doe
 vercel.json         tells Vercel to call keep-alive once a day
 supabase/schema.sql the wish-list tables and the functions that guard them
 supabase/tracker.sql the giving tracker's tables and functions (run after schema.sql)
+supabase/wishlists.sql  occasions for lists and viewer-aware wish lists (run after tracker.sql)
 dev-server.js       a tiny local server for trying it on your computer
 ```
 
