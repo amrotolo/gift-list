@@ -367,7 +367,8 @@ begin
 
   if not gl_claim(p_item, v_name, p_note, p_token) then return 'taken'; end if;
 
-  select id into v_occasion from gm_occasions where id = p_occasion;
+  -- The list's own occasion wins once wishlists.sql has added that column, then the one the caller is looking at.
+  select id into v_occasion from gm_occasions where id = coalesce(to_jsonb(l)->>'occasion_id', p_occasion);
   if v_occasion is null then   -- the next one coming up, else the most recent
     select id into v_occasion from gm_occasions
     order by (on_date >= current_date) desc nulls last, abs(on_date - current_date) nulls last, created_at limit 1;

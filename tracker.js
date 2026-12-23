@@ -44,7 +44,11 @@ window.GLTracker = function (GL) {
       placeDelete: (auth, id) => rpc('gm_place_delete', { p_auth: auth, p_id: id }),
       occasionSave: (auth, occasion) => rpc('gm_occasion_save', { p_auth: auth, p_occasion: occasion }),
       claimTracked: (auth, item, givers, note, token, occasion) =>
-        rpc('gm_claim', { p_auth: auth, p_item: item, p_givers: givers, p_note: note, p_token: token, p_occasion: occasion || null })
+        rpc('gm_claim', { p_auth: auth, p_item: item, p_givers: givers, p_note: note, p_token: token, p_occasion: occasion || null }),
+      claimAttach: (auth, item, token, givers, occasion) =>
+        rpc('gm_claim_attach', { p_auth: auth, p_item: item, p_token: token, p_givers: givers, p_occasion: occasion || null }),
+      listOccasion: (auth, list, occasion, fresh) =>
+        rpc('gm_list_occasion', { p_auth: auth, p_list: list, p_occasion: occasion || null, p_fresh: !!fresh })
     };
   }
 
@@ -95,6 +99,17 @@ window.GLTracker = function (GL) {
       const it = d.items.find((i) => i.id === g.list_item_id);
       if (it) it.claim = null;
       g.list_item_id = null;
+    };
+    const namesOf = (d, me, who) => [me].concat(who.filter((x) => x !== me)).map((x) => d.people.find((p) => p.id === x).name).join(' and ');
+    // Puts a gift for an already-claimed wish into the tracker of everyone giving it.
+    const track = (d, t, me, it, list, who, occasion) => {
+      const occ = t.occasions.find((o) => o.id === (list.occasion_id || occasion)) || t.occasions[0];
+      let r = t.recipients.find((x) => x.list_id === list.id && x.givers.includes(me));
+      if (r) r.givers = union(r.givers, who);
+      else { r = { id: newId('r'), name: list.name, givers: who, hidden_from: list.owners.slice(), list_id: list.id, budgets: {} }; t.recipients.push(r); }
+      const g = { id: newId('g'), recipient_id: r.id, occasion_id: occ.id, title: it.title, url: it.url, image_url: it.image_url,
+        price: it.price, note: it.note, givers: who, status: 'to_buy', place_id: null, size: null, no_wrap: false, list_item_id: it.id, log: [] };
+      stamp(g, 'to_buy'); t.gifts.push(g);
     };
     const withAuth = (fn) => (auth, ...args) => {
       const d = open(); const status = check(d, auth);
@@ -197,15 +212,19 @@ window.GLTracker = function (GL) {
         if (!it || !list || list.owners.includes(me)) return 'invalid';
         if (it.claim || (it.group_id && d.items.some((o) => o.group_id === it.group_id && o.claim))) return 'taken';
         const who = giversOf(d, me, givers, list.owners);
-        const names = [me].concat(who.filter((x) => x !== me)).map((x) => d.people.find((p) => p.id === x).name);
-        it.claim = { name: names.join(' and '), note: note || null, token };
-        const occ = t.occasions.find((o) => o.id === occasion) || t.occasions[0];
-        let r = t.recipients.find((x) => x.list_id === list.id && x.givers.includes(me));
-        if (r) r.givers = union(r.givers, who);
-        else { r = { id: newId('r'), name: list.name, givers: who, hidden_from: list.owners.slice(), list_id: list.id, budgets: {} }; t.recipients.push(r); }
-        const g = { id: newId('g'), recipient_id: r.id, occasion_id: occ.id, title: it.title, url: it.url, image_url: it.image_url,
-          price: it.price, note: it.note, givers: who, status: 'to_buy', place_id: null, size: null, no_wrap: false, list_item_id: it.id, log: [] };
-        stamp(g, 'to_buy'); t.gifts.push(g);
+        it.claim = { name: namesOf(d, me, who), note: note || null, token };
+        track(d, t, me, it, list, who, occasion);
+        return 'ok';
+      }),
+      claimAttach: withAuth((d, t, me, itemId, token, givers, occasion) => {
+        const it = d.items.find((i) => i.id === itemId);
+        if (!it || !it.claim || it.claim.token !== token) return 'bad';
+        if (t.gifts.some((g) => g.list_item_id === itemId)) return 'ok';
+        const list = d.lists.find((l) => l.id === it.list_id);
+        if (list.owners.includes(me)) return 'invalid';
+        const who = giversOf(d, me, givers, list.owners);
+        it.claim.name = namesOf(d, me, who);
+        track(d, t, me, it, list, who, occasion);
         return 'ok';
       }),
       // Called by the wish-list half of the demo store when a claim goes away, to mirror the database trigger.
@@ -654,5 +673,5 @@ window.GLTracker = function (GL) {
   // The gift in the viewer's loaded tracker that came from this wish-list item, if any.
   const giftForItem = (itemId) => (S.tracker ? S.tracker.gifts.find((g) => g.list_item_id === itemId) : null);
 
-  return { live, demo, load, screen, giftForItem, currentOccasion: () => T.occasion };
+  return { live, demo, demoSeed, load, screen, giftForItem, currentOccasion: () => T.occasion };
 };
