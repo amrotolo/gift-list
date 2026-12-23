@@ -133,3 +133,32 @@ button.pill[aria-pressed="false"] { background: var(--card); color: var(--muted)
 .or { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 700; color: var(--ink); }
 .or::before, .or::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 .or span { padding: 2px 10px; border-radius: 999px; background: var(--ink); color: #fff; }
+
+/* Giving tracker */
+.nav { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 16px; background: var(--soft); }
+.nav-btn { min-height: 44px; border: 0; border-radius: 12px; background: none; font-weight: 600; font-size: 15px; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 8px; }
+.nav-btn[aria-pressed="true"] { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(20, 33, 61, .12); }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stat { background: var(--bg); border-radius: 12px; padding: 10px 8px; text-align: center; }
+.stat .n { font-family: var(--display); font-weight: 700; font-size: 22px; line-height: 1.1; }
+.person-name { font-family: var(--display); font-weight: 700; font-size: 20px; overflow-wrap: anywhere; }
+.bar { display: flex; height: 10px; border-radius: 999px; background: var(--soft); overflow: hidden; }
+.bar span { background: var(--teal); }
+.bar .planned { background: repeating-linear-gradient(135deg, var(--teal) 0 3px, var(--teal-tint) 3px 6px); }
+.bar.over span { background: var(--amber); }
+.over-text { color: var(--amber-dark); display: inline-flex; align-items: center; gap: 4px; }
+.over-text .icon { width: 16px; height: 16px; }
+.gift { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.gift-top { display: flex; gap: 10px; align-items: flex-start; }
+.gift-main { display: flex; flex-direction: column; gap: 2px; background: none; border: 0; padding: 0; text-align: left; min-height: 44px; justify-content: center; }
+.gift-title { font-weight: 600; font-size: 16px; line-height: 1.25; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.gift-meta { font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+.gift.done .gift-title { color: var(--muted); }
+.gift-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.status { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; white-space: nowrap; flex: none; background: var(--soft); color: var(--ink); }
+.status .icon { width: 14px; height: 14px; }
+.status.way { background: var(--amber-tint); color: var(--amber-dark); }
+.status.have { background: var(--teal-tint); color: var(--teal-dark); }
+.status.off { background: none; border: 1px solid var(--line); color: var(--muted); }
+.estimate { font-family: var(--display); font-weight: 700; font-size: 20px; line-height: 1.25; }
+.card > .gift:first-child { border-top: 0; padding-top: 0; }
