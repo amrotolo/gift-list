@@ -26,6 +26,7 @@ On Cyber Monday 2026, my wife and I wanted to send our Christmas lists to family
 - **A giving tracker.** Each person with a list also gets a private "Gifts I'm giving" side: who they're buying for, budgets, links, order and delivery status (including which place a gift was delivered to), and what still needs wrapping. See [The giving tracker](#the-giving-tracker).
 - **Lists for an occasion.** A list can say what it's for ("Christmas 2026"). When that day has passed, its owner can start it fresh: what was bought comes off, and everything else carries over to the next occasion. See [Wish lists and occasions](#wish-lists-and-occasions).
 - **Secret Santa.** Start a name draw at its own link, such as `yoursite.com/2026-doggos`. Nobody is shown who has whom, and the gift for the person you drew lands in your Giving list. See [Secret Santa](#secret-santa).
+- **A home screen that follows the season.** A countdown to Christmas with what's spent, still to buy, on the way and left to wrap; the rest of the year, the birthdays and occasions coming up. See [The home screen](#the-home-screen).
 - **A PIN per person.** Each list owner sets a PIN, and only that PIN (or the admin passcode) can change their list.
 - **Demo mode.** With no database connected, the app runs entirely in the visitor's browser with sample data.
 
@@ -45,7 +46,8 @@ Click **Fork** at the top of this page. You now have your own copy under your Gi
 4. Click **New query** again and do the same with [`supabase/tracker.sql`](supabase/tracker.sql). This adds the giving tracker. You can skip it: the wish lists work without it, and the tracker simply stays hidden.
 5. Do the same with [`supabase/wishlists.sql`](supabase/wishlists.sql) (it needs `tracker.sql` first). This adds occasions to lists and keeps purchases on your own list from being sent to your browser. You can skip this one too, and the site works as it did before.
 6. Do the same with [`supabase/santa.sql`](supabase/santa.sql) (it needs the three files above first). This adds Secret Santa. You can skip it, and the Secret Santa link simply doesn't appear.
-7. Open **Project Settings**, then **API**. Keep this page open. You'll need two values from it in the next step:
+7. Do the same with [`supabase/seasons.sql`](supabase/seasons.sql). This adds the home screen, optional birthdays and the "Lately" feed. You can skip it, and people land on the wish lists as before.
+8. Open **Project Settings**, then **API**. Keep this page open. You'll need two values from it in the next step:
    - the **Project URL**
    - the **anon public** key
 
@@ -158,6 +160,19 @@ If this database also holds the older stand-alone Secret Santa app's tables (the
 
 After the move, each person picks their name once more on the new address, because a browser remembers that per site.
 
+## The home screen
+
+This needs [`supabase/seasons.sql`](supabase/seasons.sql), run once after the other files. It adds two optional columns and one table, and changes no existing rows. People with a name on the site land here after picking who they are.
+
+- **Holiday season (November 1 to January 6).** A countdown to Christmas. Once your PIN is entered: what you've spent against your budgets, how many gifts are still to buy, on the way and left to wrap, your Secret Santas, and a prompt to share your list.
+- **The rest of the year.** The birthdays and dated occasions in the next six months, each with a countdown, a link to the person's list, and whether you've got a gift yet.
+- **January.** A recap of the season: gifts given, total spent against budget, and how many deliveries arrived in time.
+- **Reminders.** Two weeks before someone's birthday, a note says so, and whether your gift is bought. From December 1 to 20, a note reminds you that most stores need online orders by about December 18. These appear on the home screen; the app sends no email or texts.
+- **Birthdays are optional, and month and day only.** Each person adds their own with their PIN (the link at the bottom of the home screen), and can remove it. The year is never asked for or stored.
+- **Lately.** A short feed: "3 things added to Cassie's list", "Names drawn for 2026 Doggos". Purchases are never written to it, so it can't spoil a surprise.
+
+Birthdays, upcoming dates and the feed show without a PIN. Everything about the gifts you're giving comes from the giving tracker and shows only after your PIN.
+
 ## How privacy works, and its limits
 
 This app is built for people who trust each other. It keeps surprises from being spoiled by accident. It is not built to stop someone determined to peek.
@@ -182,6 +197,7 @@ styles.css          the look
 app.js              the wish-list screens, plus the demo and live data stores
 tracker.js          the giving tracker: its screens and its half of both data stores
 santa.js            Secret Santa: its screens and its half of both data stores
+home.js             the home screen that follows the season, and its half of both data stores
 api/config.js       tells the page whether to run in demo or live mode
 api/smart-fill.js   reads a product page and asks Claude for the item details
 api/keep-alive.js   one tiny daily database call, so a free Supabase project doesn't pause
@@ -190,6 +206,7 @@ supabase/schema.sql the wish-list tables and the functions that guard them
 supabase/tracker.sql the giving tracker's tables and functions (run after schema.sql)
 supabase/wishlists.sql  occasions for lists and viewer-aware wish lists (run after tracker.sql)
 supabase/santa.sql  Secret Santa's tables and functions (run after wishlists.sql)
+supabase/seasons.sql  birthdays and the feed for the home screen (run last)
 supabase/santa-copy.sql  one-time copy from the older stand-alone Secret Santa app (optional)
 docs/santa-forward.json  redirects for the older Secret Santa site, to send its links here
 dev-server.js       a tiny local server for trying it on your computer
@@ -200,7 +217,7 @@ dev-server.js       a tiny local server for trying it on your computer
 - Let the admin clear a purchase that was marked by mistake
 - Drag to reorder items
 - Whole-list hiding (a list one person can't see at all)
-- Email or text reminders when a sale is about to end
+- Email or text reminders (for a sale about to end, a birthday two weeks out)
 
 ## License
 
