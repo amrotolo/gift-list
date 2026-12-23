@@ -152,7 +152,7 @@
       .then((r) => { if (!r.ok) { const e = new Error(fn + ' failed: ' + r.status); e.missing = r.status === 404; throw e; } return r.json(); });
     // Until supabase/wishlists.sql has been run, fall back to the older call that sends everything.
     let scoped = true;
-    return Object.assign(TK.live(rpc), SA.live(rpc), {
+    return Object.assign(TK.live(rpc), SA.live(rpc), HM.live(rpc), {
       wishReady: () => scoped,
       // Has supabase/tracker.sql been run on this database? Until it has, the Giving side stays hidden.
       trackerReady: () => rpc('gm_get', { p_auth: {} }).then(() => true, () => false),
@@ -217,7 +217,7 @@
       d.items.forEach((i) => { if (i.group_id && d.items.filter((o) => o.group_id === i.group_id).length < 2) i.group_id = null; });
     };
     const tracker = TK.demo(load, save);
-    const api = Object.assign({}, tracker, SA.demo(load, save), {
+    const api = Object.assign({}, tracker, SA.demo(load, save), HM.demo(load, save), {
       trackerReady() { return true; },
       wishReady() { return true; },
       // Like the database, this leaves out what has been bought on the viewer's own lists.
@@ -316,7 +316,7 @@
         if (partner) { partner.group_id = partner.group_id || newId('g'); record.group_id = partner.group_id; }
         const existing = d.items.find((i) => i.id === item.id);
         if (existing) Object.assign(existing, record);
-        else d.items.push(Object.assign({ claim: null }, record));
+        else { d.items.push(Object.assign({ claim: null }, record)); HM.feedNote(d, 'list_added', { list_id: record.list_id }); }
         tidyGroups(d); save(d); return 'ok';
       },
       itemDelete(auth, id) {
@@ -446,7 +446,15 @@
     // Load again as this viewer: the database leaves out what has been bought on their own list.
     try { await refresh(); } catch (e) { toast("Couldn't reach the server. Check your connection and try again."); }
     S.listId = defaultList(); S.screen = 'list';
+    await goHome();
     render();
+  }
+  // People with a name here land on the home screen (once supabase/seasons.sql has been run).
+  async function goHome() {
+    if (!S.homeReady || !S.viewer || S.viewer === 'guest' || !person(S.viewer)) return false;
+    try { await HM.load(); } catch (e) { return false; }
+    S.screen = 'home'; S.editing = false;
+    return true;
   }
 
   function buyDialog(item, list) {
@@ -945,16 +953,20 @@
   }
   // Switches between the wish lists and the viewer's own Giving list (which needs their PIN).
   function nav() {
-    if (!S.trackerReady || S.viewer === 'guest') return null;
+    if ((!S.trackerReady && !S.homeReady) || S.viewer === 'guest' || !person(S.viewer)) return null;
     const openTracker = async () => { if (await TK.load()) { S.screen = 'tracker'; S.editing = false; } };
     const go = async (screen) => {
       if (screen === S.screen) return;
       if (screen === 'list') { S.screen = 'list'; render(); return; }
+      if (screen === 'home') { await goHome(); render(); return; }
       if (!S.pins[S.viewer]) { pinDialog(openTracker); return; }
       await openTracker(); render();
     };
     const tab = (screen, glyph, label) => h('button', { class: 'nav-btn', type: 'button', 'aria-pressed': String(S.screen === screen), onclick: () => go(screen) }, icon(glyph), label);
-    return h('div', { class: 'nav', role: 'group', 'aria-label': 'Section' }, tab('list', 'gift', 'Wish lists'), tab('tracker', 'check', "Gifts I'm giving"));
+    return h('div', { class: 'nav', role: 'group', 'aria-label': 'Section' },
+      S.homeReady ? tab('home', 'spark', 'Home') : null,
+      tab('list', 'gift', 'Wish lists'),
+      S.trackerReady ? tab('tracker', 'check', S.homeReady ? 'Giving' : "Gifts I'm giving") : null);
   }
 
   function listScreen() {
@@ -1098,7 +1110,9 @@
   function render() {
     const keep = document.activeElement && document.activeElement.id;
     if (S.screen === 'tracker' && !S.tracker) S.screen = 'list';
+    if (S.screen === 'home' && (!S.viewer || S.viewer === 'guest' || !S.homeReady)) S.screen = S.viewer ? 'list' : 'entry';
     const screen = S.route ? SA.screen()
+      : S.screen === 'home' ? HM.screen()
       : S.screen === 'settings' && S.draft ? settingsScreen()
       : S.screen === 'tracker' && S.viewer && S.viewer !== 'guest' && S.tracker ? TK.screen()
       : (S.screen === 'list' || S.screen === 'tracker') && S.viewer ? listScreen() : entryScreen();
@@ -1127,13 +1141,14 @@
     });
     try {
       if (S.route) await SA.load();
-      else [S.trackerReady, S.santaReady] = await Promise.all([S.store.trackerReady(), S.store.santaReady(), refresh()]);
+      else [S.trackerReady, S.santaReady, S.homeReady] = await Promise.all([S.store.trackerReady(), S.store.santaReady(), S.store.homeReady(), refresh()]);
     } catch (e) {
       $app.textContent = '';
       $app.append(h('p', { class: 'empty' }, "Couldn't load the lists. Refresh the page to try again."));
       return;
     }
     S.screen = S.viewer ? 'list' : 'entry';
+    if (!S.route && S.viewer) { S.listId = S.listId || defaultList(); await goHome(); }
     render();
     // Pick up other people's ticks without a manual refresh.
     setInterval(async () => {
@@ -1142,9 +1157,9 @@
         try { await SA.poll(); } catch (e) { /* try again next time */ }
         return;
       }
-      if ((S.screen !== 'list' && S.screen !== 'tracker') || $modal.firstChild || S.editing || document.hidden) return;
+      if ((S.screen !== 'list' && S.screen !== 'tracker' && S.screen !== 'home') || $modal.firstChild || S.editing || document.hidden) return;
       if (document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) return;
-      try { await refresh(); if (S.screen === 'tracker') await TK.load(); render(); } catch (e) { /* try again next time */ }
+      try { await refresh(); if (S.screen === 'tracker') await TK.load(); if (S.screen === 'home') await HM.load(); render(); } catch (e) { /* try again next time */ }
     }, 30000);
     let lastWidth = window.innerWidth;
     window.addEventListener('resize', () => {
@@ -1161,5 +1176,14 @@
   };
   const TK = window.GLTracker(GL);
   const SA = window.GLSanta(GL);
+  const HM = window.GLHome(GL, TK);
+  GL.feedNote = HM.feedNote;
+  GL.pinDialog = pinDialog;
+  GL.openList = (id) => { S.listId = id; S.screen = 'list'; S.editing = false; render(); window.scrollTo(0, 0); };
+  // Opens the viewer's Giving list, on one occasion if given. Asks for the PIN first if needed.
+  GL.openTracker = (occasionId) => {
+    const open = async () => { if (await TK.load()) { if (occasionId) TK.setOccasion(occasionId); S.screen = 'tracker'; S.editing = false; } };
+    if (!S.pins[S.viewer]) pinDialog(open); else open().then(() => { render(); window.scrollTo(0, 0); });
+  };
   start();
 })();

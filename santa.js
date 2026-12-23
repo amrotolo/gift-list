@@ -281,6 +281,7 @@ window.GLSanta = function (GL) {
         e.people.forEach((p) => { p.gives_to = match[p.id]; p.ready = false; });
         e.settings.drawn = true;
         e.people.forEach((p) => track(d, ev, e, p));
+        if (GL.feedNote) GL.feedNote(d, 'santa_drawn', { title: e.settings.title, santa_id: ev });
         save(d); return 'ok';
       },
       santaAdminReset(ev, pass) {

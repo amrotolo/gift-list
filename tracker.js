@@ -674,5 +674,5 @@ window.GLTracker = function (GL) {
   // The gift in the viewer's loaded tracker that came from this wish-list item, if any.
   const giftForItem = (itemId) => (S.tracker ? S.tracker.gifts.find((g) => g.list_item_id === itemId) : null);
 
-  return { live, demo, demoSeed, load, screen, giftForItem, currentOccasion: () => T.occasion };
+  return { live, demo, demoSeed, load, screen, giftForItem, currentOccasion: () => T.occasion, setOccasion: (id) => { T.occasion = id; } };
 };
