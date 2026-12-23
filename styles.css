@@ -162,3 +162,8 @@ button.pill[aria-pressed="false"] { background: var(--card); color: var(--muted)
 .status.off { background: none; border: 1px solid var(--line); color: var(--muted); }
 .estimate { font-family: var(--display); font-weight: 700; font-size: 20px; line-height: 1.25; }
 .card > .gift:first-child { border-top: 0; padding-top: 0; }
+
+/* Secret Santa: the covered match */
+.reveal { gap: 14px; }
+.reveal-cover { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 72px; border-radius: 14px; background: var(--soft); color: var(--muted); font-weight: 600; }
+.reveal-name { font-family: var(--display); font-weight: 700; font-size: 34px; line-height: 1.1; overflow-wrap: anywhere; }

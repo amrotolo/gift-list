@@ -25,6 +25,7 @@ On Cyber Monday 2026, my wife and I wanted to send our Christmas lists to family
 - **Photos.** Smart fill picks up the store's photo when it can. You can also add your own, which the app shrinks to a small picture and saves with the item.
 - **A giving tracker.** Each person with a list also gets a private "Gifts I'm giving" side: who they're buying for, budgets, links, order and delivery status (including which place a gift was delivered to), and what still needs wrapping. See [The giving tracker](#the-giving-tracker).
 - **Lists for an occasion.** A list can say what it's for ("Christmas 2026"). When that day has passed, its owner can start it fresh: what was bought comes off, and everything else carries over to the next occasion. See [Wish lists and occasions](#wish-lists-and-occasions).
+- **Secret Santa.** Start a name draw at its own link, such as `yoursite.com/2026-doggos`. Nobody is shown who has whom, and the gift for the person you drew lands in your Giving list. See [Secret Santa](#secret-santa).
 - **A PIN per person.** Each list owner sets a PIN, and only that PIN (or the admin passcode) can change their list.
 - **Demo mode.** With no database connected, the app runs entirely in the visitor's browser with sample data.
 
@@ -43,7 +44,8 @@ Click **Fork** at the top of this page. You now have your own copy under your Gi
 3. Open [`supabase/schema.sql`](supabase/schema.sql) from this repository, copy everything in it, paste it into the editor and click **Run**. You should see "Success".
 4. Click **New query** again and do the same with [`supabase/tracker.sql`](supabase/tracker.sql). This adds the giving tracker. You can skip it: the wish lists work without it, and the tracker simply stays hidden.
 5. Do the same with [`supabase/wishlists.sql`](supabase/wishlists.sql) (it needs `tracker.sql` first). This adds occasions to lists and keeps purchases on your own list from being sent to your browser. You can skip this one too, and the site works as it did before.
-5. Open **Project Settings**, then **API**. Keep this page open. You'll need two values from it in the next step:
+6. Do the same with [`supabase/santa.sql`](supabase/santa.sql) (it needs the three files above first). This adds Secret Santa. You can skip it, and the Secret Santa link simply doesn't appear.
+7. Open **Project Settings**, then **API**. Keep this page open. You'll need two values from it in the next step:
    - the **Project URL**
    - the **anon public** key
 
@@ -136,6 +138,26 @@ node dev-server.js
 
 Then open `http://localhost:3000`. With no environment variables set, it runs in demo mode.
 
+## Secret Santa
+
+This needs [`supabase/santa.sql`](supabase/santa.sql), run once in the Supabase SQL editor after the other three files. It only adds things, and changes no existing rows.
+
+- **One link per group.** Open `yoursite.com/santa`, name the group and choose an organizer passcode. The group gets its own link, such as `yoursite.com/2026-doggos`. One site can hold many groups.
+- **People add themselves.** Anyone with the link can add their name and a few wishes until names are drawn. The organizer can also add people, and set "can't be matched with" rules for couples.
+- **The draw is secret.** The organizer taps **Draw names**. Everyone gets one person, never themselves. Matches are only ever sent one person at a time, so nobody, including the organizer, sees the full list.
+- **Connect your PIN.** Someone who also has a wish list on the site can connect their name to their PIN. From then on, that name opens only with the PIN, the gift for the person they drew appears in their Giving list under the group's own occasion and with its budget, and their Secret Santa sees their regular wish list instead of a separate one.
+- **"I've got my gift".** Everyone can see how many people are ready. For a connected person it turns on by itself when they mark the gift ordered or bought in their Giving list.
+- **Resetting.** The organizer can reset the draw. Gifts it put in Giving lists are removed if nothing has been ordered yet; anything already ordered stays.
+
+### Moving from the stand-alone Secret Santa app
+
+If this database also holds the older stand-alone Secret Santa app's tables (their names start with `ss_`):
+
+1. Run [`supabase/santa-copy.sql`](supabase/santa-copy.sql) once, after `santa.sql`. It copies every group with its people, draw, rules, wishes and organizer passcode to the same link name here. It only reads the old tables, so the old site keeps working, and it is safe to run again: anything already copied is left alone.
+2. To send old links here, put the redirects in [`docs/santa-forward.json`](docs/santa-forward.json) into the old site's `vercel.json` (replace `YOUR-GIFT-SITE` with this site's address) and redeploy the old site. `old-site.com/2026-doggos` then opens `yoursite.com/2026-doggos`.
+
+After the move, each person picks their name once more on the new address, because a browser remembers that per site.
+
 ## How privacy works, and its limits
 
 This app is built for people who trust each other. It keeps surprises from being spoiled by accident. It is not built to stop someone determined to peek.
@@ -143,6 +165,7 @@ This app is built for people who trust each other. It keeps surprises from being
 - **Picking who you are is on the honor system.** Anyone can tap any name. The confirmation step exists to prevent honest mistakes.
 - **Purchases on your own list aren't sent to you.** With `wishlists.sql` in place, the page tells the server who you picked and the server leaves out what has been bought on your own lists, so it is no longer sitting in your browser. This is still the honor system, not a lock: the server takes your word for who you are, so someone determined could ask as a guest and see it. Closing that needs real sign-in. Without `wishlists.sql`, purchase information is sent to every visitor and hidden by the page only.
 - **The giving tracker is hidden by the server.** Unlike wish-list purchases, tracker gifts are only ever sent to the people giving them, after their PIN is checked. The person a gift is for can't load it, even with their own PIN, and neither can the admin passcode. One gap remains: a gift claimed from a wish list still leaves the usual purchase mark on that list, which is protected only as described above.
+- **Secret Santa names are on the honor system until connected.** Anyone with a group's link can tap any name that has no PIN and see who that person drew. Connecting a name to a PIN closes that. Matches never leave the database except to the one person they belong to.
 - **A PIN is a light lock.** Four to eight digits, with a 15-minute lockout after five wrong tries, is right for a family and wrong for strangers. Don't put this on the open internet for people you don't know.
 - **Editing is protected for real.** The database tables can't be read or written directly. Every change goes through a database function that checks the admin passcode or the owner's PIN. Passcodes and PINs are stored hashed, and five wrong tries locks that code for 15 minutes.
 - **Undo is tied to the device.** Whoever marks an item as bought can undo it from the same browser. Nobody else can.
@@ -158,13 +181,17 @@ index.html          the page
 styles.css          the look
 app.js              the wish-list screens, plus the demo and live data stores
 tracker.js          the giving tracker: its screens and its half of both data stores
+santa.js            Secret Santa: its screens and its half of both data stores
 api/config.js       tells the page whether to run in demo or live mode
 api/smart-fill.js   reads a product page and asks Claude for the item details
 api/keep-alive.js   one tiny daily database call, so a free Supabase project doesn't pause
-vercel.json         tells Vercel to call keep-alive once a day
+vercel.json         tells Vercel to call keep-alive once a day, and to serve the app at Secret Santa links
 supabase/schema.sql the wish-list tables and the functions that guard them
 supabase/tracker.sql the giving tracker's tables and functions (run after schema.sql)
 supabase/wishlists.sql  occasions for lists and viewer-aware wish lists (run after tracker.sql)
+supabase/santa.sql  Secret Santa's tables and functions (run after wishlists.sql)
+supabase/santa-copy.sql  one-time copy from the older stand-alone Secret Santa app (optional)
+docs/santa-forward.json  redirects for the older Secret Santa site, to send its links here
 dev-server.js       a tiny local server for trying it on your computer
 ```
 

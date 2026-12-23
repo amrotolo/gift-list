@@ -41,6 +41,8 @@
   const ICONS = {
     gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M5 12v8h14v-8M12 8v12M12 8c-1.500-4-6-4-6-1.500S9 8 12 8zm0 0c1.500-4 6-4 6-1.500S15 8 12 8z"/>',
     chevron: '<path d="M9 6l6 6-6 6"/>',
+    eye: '<path d="M3 12s4-6 9-6 9 6 9 6-4 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.500"/>',
+    shuffle: '<path d="M4 7h3c5 0 5 10 10 10h3M4 17h3c1.700 0 2.800-1.100 3.700-2.500M20 7h-3c-1.700 0-2.800 1.100-3.700 2.500M17 4l3 3-3 3M17 14l3 3-3 3"/>',
     down: '<path d="M6 9l6 6 6-6"/>',
     up: '<path d="M6 15l6-6 6 6"/>',
     person: '<circle cx="12" cy="8" r="4"/><path d="M4 20c1.500-4 4.500-5 8-5s6.500 1 8 5"/>',
@@ -150,7 +152,7 @@
       .then((r) => { if (!r.ok) { const e = new Error(fn + ' failed: ' + r.status); e.missing = r.status === 404; throw e; } return r.json(); });
     // Until supabase/wishlists.sql has been run, fall back to the older call that sends everything.
     let scoped = true;
-    return Object.assign(TK.live(rpc), {
+    return Object.assign(TK.live(rpc), SA.live(rpc), {
       wishReady: () => scoped,
       // Has supabase/tracker.sql been run on this database? Until it has, the Giving side stays hidden.
       trackerReady: () => rpc('gm_get', { p_auth: {} }).then(() => true, () => false),
@@ -215,7 +217,7 @@
       d.items.forEach((i) => { if (i.group_id && d.items.filter((o) => o.group_id === i.group_id).length < 2) i.group_id = null; });
     };
     const tracker = TK.demo(load, save);
-    const api = Object.assign({}, tracker, {
+    const api = Object.assign({}, tracker, SA.demo(load, save), {
       trackerReady() { return true; },
       wishReady() { return true; },
       // Like the database, this leaves out what has been bought on the viewer's own lists.
@@ -807,6 +809,7 @@
         rowFor('Someone else', h('span', { class: 'avatar' }, icon('person')), () => enterAs('guest'))),
       h('div', { class: 'entry-foot' },
         h('div', { class: 'notice' }, icon('hidden'), h('span', null, 'People with a list never see what has been bought for them.')),
+        S.santaReady ? h('a', { class: 'linkbtn', href: '/santa' }, icon('gift'), 'Secret Santa') : null,
         h('button', { class: 'linkbtn', type: 'button', onclick: () => (S.adminPass ? openSettings() : adminDialog()) }, icon('lock'), 'Settings (passcode)')));
   }
 
@@ -1095,7 +1098,8 @@
   function render() {
     const keep = document.activeElement && document.activeElement.id;
     if (S.screen === 'tracker' && !S.tracker) S.screen = 'list';
-    const screen = S.screen === 'settings' && S.draft ? settingsScreen()
+    const screen = S.route ? SA.screen()
+      : S.screen === 'settings' && S.draft ? settingsScreen()
       : S.screen === 'tracker' && S.viewer && S.viewer !== 'guest' && S.tracker ? TK.screen()
       : (S.screen === 'list' || S.screen === 'tracker') && S.viewer ? listScreen() : entryScreen();
     $app.textContent = '';
@@ -1114,8 +1118,16 @@
     S.demo = !(cfg.mode === 'live' && cfg.supabaseUrl && cfg.supabaseAnonKey);
     S.smartFillReady = !!cfg.smartFill;
     S.store = S.demo ? demoStore() : liveStore(cfg);
+    // An address like /2026-doggos is a Secret Santa; / is the wish lists and gift tracker.
+    S.route = SA.slugFromAddress();
+    window.addEventListener('popstate', async () => {
+      S.route = SA.slugFromAddress();
+      if (!S.route) { location.reload(); return; }
+      closeModal(); try { await SA.onPop(); render(); } catch (e) { /* stay on the current screen */ }
+    });
     try {
-      [S.trackerReady] = await Promise.all([S.store.trackerReady(), refresh()]);
+      if (S.route) await SA.load();
+      else [S.trackerReady, S.santaReady] = await Promise.all([S.store.trackerReady(), S.store.santaReady(), refresh()]);
     } catch (e) {
       $app.textContent = '';
       $app.append(h('p', { class: 'empty' }, "Couldn't load the lists. Refresh the page to try again."));
@@ -1125,6 +1137,11 @@
     render();
     // Pick up other people's ticks without a manual refresh.
     setInterval(async () => {
+      if (S.route) {
+        if ($modal.firstChild || document.hidden || (document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) return;
+        try { await SA.poll(); } catch (e) { /* try again next time */ }
+        return;
+      }
       if ((S.screen !== 'list' && S.screen !== 'tracker') || $modal.firstChild || S.editing || document.hidden) return;
       if (document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) return;
       try { await refresh(); if (S.screen === 'tracker') await TK.load(); render(); } catch (e) { /* try again next time */ }
@@ -1143,5 +1160,6 @@
     person, refresh, render, smartFill, demoBar, topbar, nav, STATUS_TEXT
   };
   const TK = window.GLTracker(GL);
+  const SA = window.GLSanta(GL);
   start();
 })();
