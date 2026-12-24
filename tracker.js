@@ -558,7 +558,8 @@ window.GLTracker = function (GL) {
         statusPill(g.status)),
       done ? null : h('div', { class: 'gift-actions' },
         nextSteps(g).map(([status, label]) => h('button', { class: 'btn sm', type: 'button', onclick: () => step(g, status) }, label)),
-        url && ['idea', 'to_buy'].includes(g.status) ? h('a', { class: 'btn sm', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'View item') : null));
+        url && ['idea', 'to_buy'].includes(g.status) ? h('a', { class: 'btn sm', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'View item') : null,
+        g.santa_id ? h('a', { class: 'btn sm', href: '/' + g.santa_id }, 'Secret Santa page') : null));
   }
 
   function budgetLine(budget, gifts) {
@@ -673,5 +674,5 @@ window.GLTracker = function (GL) {
   // The gift in the viewer's loaded tracker that came from this wish-list item, if any.
   const giftForItem = (itemId) => (S.tracker ? S.tracker.gifts.find((g) => g.list_item_id === itemId) : null);
 
-  return { live, demo, demoSeed, load, screen, giftForItem, currentOccasion: () => T.occasion };
+  return { live, demo, demoSeed, load, screen, giftForItem, currentOccasion: () => T.occasion, setOccasion: (id) => { T.occasion = id; } };
 };

@@ -16,13 +16,15 @@ http.createServer((req, res) => {
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
       try { req.body = raw ? JSON.parse(raw) : {}; } catch (e) { req.body = {}; }
+      req.rawBody = raw;
       res.status = (code) => { res.statusCode = code; return res; };
       res.json = (obj) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(obj)); };
       Promise.resolve(require(file)(req, res)).catch(() => { res.statusCode = 500; res.end('Error'); });
     });
     return;
   }
-  const file = path.join(__dirname, pathname === '/' ? 'index.html' : path.normalize(pathname).replace(/^(\.\.[/\\])+/, ''));
+  // Addresses without a file extension (like /2026-doggos) are Secret Santas: serve the app, as vercel.json does.
+  const file = path.join(__dirname, !pathname.includes('.') ? 'index.html' : path.normalize(pathname).replace(/^(\.\.[/\\])+/, ''));
   if (!file.startsWith(__dirname) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('Not found'); }
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);

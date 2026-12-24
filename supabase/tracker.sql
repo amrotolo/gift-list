@@ -161,6 +161,7 @@ begin
                  'occasion_id', g.occasion_id, 'title', g.title, 'url', g.url, 'image_url', g.image_url,
                  'price', g.price, 'note', g.note, 'givers', to_jsonb(g.givers), 'status', g.status,
                  'place_id', g.place_id, 'size', g.size, 'no_wrap', g.no_wrap, 'list_item_id', g.list_item_id,
+                 'santa_id', to_jsonb(g)->>'santa_id',   -- set by santa.sql, when that has been run
                  'log', coalesce((select jsonb_agg(jsonb_build_object('status', s.status, 'at', s.at) order by s.at)
                                   from gm_status_log s where s.gift_id = g.id), '[]'::jsonb))
                  order by g.created_at)

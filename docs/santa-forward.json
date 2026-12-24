@@ -1,0 +1,6 @@
+{
+  "redirects": [
+    { "source": "/", "destination": "https://YOUR-GIFT-SITE/santa", "permanent": false },
+    { "source": "/((?!api/).+)", "destination": "https://YOUR-GIFT-SITE/$1", "permanent": false }
+  ]
+}

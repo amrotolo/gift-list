@@ -41,6 +41,8 @@
   const ICONS = {
     gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M5 12v8h14v-8M12 8v12M12 8c-1.500-4-6-4-6-1.500S9 8 12 8zm0 0c1.500-4 6-4 6-1.500S15 8 12 8z"/>',
     chevron: '<path d="M9 6l6 6-6 6"/>',
+    eye: '<path d="M3 12s4-6 9-6 9 6 9 6-4 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.500"/>',
+    shuffle: '<path d="M4 7h3c5 0 5 10 10 10h3M4 17h3c1.700 0 2.800-1.100 3.700-2.500M20 7h-3c-1.700 0-2.800 1.100-3.700 2.500M17 4l3 3-3 3M17 14l3 3-3 3"/>',
     down: '<path d="M6 9l6 6 6-6"/>',
     up: '<path d="M6 15l6-6 6 6"/>',
     person: '<circle cx="12" cy="8" r="4"/><path d="M4 20c1.500-4 4.500-5 8-5s6.500 1 8 5"/>',
@@ -150,8 +152,10 @@
       .then((r) => { if (!r.ok) { const e = new Error(fn + ' failed: ' + r.status); e.missing = r.status === 404; throw e; } return r.json(); });
     // Until supabase/wishlists.sql has been run, fall back to the older call that sends everything.
     let scoped = true;
-    return Object.assign(TK.live(rpc), {
+    return Object.assign(TK.live(rpc), SA.live(rpc), HM.live(rpc), {
       wishReady: () => scoped,
+      // The free version's limit, if supabase/plan.sql has been run and this site is on it. Null means unlimited.
+      planGet: () => rpc('gm_plan_get').catch(() => null),
       // Has supabase/tracker.sql been run on this database? Until it has, the Giving side stays hidden.
       trackerReady: () => rpc('gm_get', { p_auth: {} }).then(() => true, () => false),
       getState: (viewer) => (scoped
@@ -215,9 +219,10 @@
       d.items.forEach((i) => { if (i.group_id && d.items.filter((o) => o.group_id === i.group_id).length < 2) i.group_id = null; });
     };
     const tracker = TK.demo(load, save);
-    const api = Object.assign({}, tracker, {
+    const api = Object.assign({}, tracker, SA.demo(load, save), HM.demo(load, save), {
       trackerReady() { return true; },
       wishReady() { return true; },
+      planGet() { return null; },   // the demo is never limited
       // Like the database, this leaves out what has been bought on the viewer's own lists.
       getState(viewer) {
         const d = load();
@@ -314,7 +319,7 @@
         if (partner) { partner.group_id = partner.group_id || newId('g'); record.group_id = partner.group_id; }
         const existing = d.items.find((i) => i.id === item.id);
         if (existing) Object.assign(existing, record);
-        else d.items.push(Object.assign({ claim: null }, record));
+        else { d.items.push(Object.assign({ claim: null }, record)); HM.feedNote(d, 'list_added', { list_id: record.list_id }); }
         tidyGroups(d); save(d); return 'ok';
       },
       itemDelete(auth, id) {
@@ -444,7 +449,15 @@
     // Load again as this viewer: the database leaves out what has been bought on their own list.
     try { await refresh(); } catch (e) { toast("Couldn't reach the server. Check your connection and try again."); }
     S.listId = defaultList(); S.screen = 'list';
+    await goHome();
     render();
+  }
+  // People with a name here land on the home screen (once supabase/seasons.sql has been run).
+  async function goHome() {
+    if (!S.homeReady || !S.viewer || S.viewer === 'guest' || !person(S.viewer)) return false;
+    try { await HM.load(); } catch (e) { return false; }
+    S.screen = 'home'; S.editing = false;
+    return true;
   }
 
   function buyDialog(item, list) {
@@ -656,6 +669,43 @@
     };
     return { ok: false, message: messages[result.reason] || "Smart fill didn't work this time. Fill in the details below." };
   }
+  // On the free version, a list holds a set number of things until the site is unlocked.
+  const freeLimit = () => (S.plan && S.plan.limit != null ? S.plan.limit : null);
+  const listIsFull = (list) => freeLimit() !== null && S.data.items.filter((i) => i.list_id === list.id).length >= freeLimit();
+  function unlockDialog() {
+    const err = h('div', { class: 'error', role: 'alert' });
+    const pay = async (e) => {
+      const b = e.currentTarget; b.disabled = true; err.textContent = '';
+      try {
+        const r = await fetch('/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const out = await r.json();
+        if (r.ok && httpsOrNull(out.url)) { location.href = out.url; return; }
+        err.textContent = out.error || "Couldn't start the payment. Please try again.";
+      } catch (x) { err.textContent = "Couldn't reach the server. Check your connection and try again."; }
+      b.disabled = false;
+    };
+    openModal('This list is full',
+      h('div', { class: 'row between' }, h('h2', null, 'This list is full'), h('button', { class: 'linkbtn', type: 'button', onclick: closeModal }, 'Close')),
+      h('p', null, 'The free version holds ' + freeLimit() + ' things on each list. Unlocking takes the limit off every list on this site, for good.'),
+      S.unlockReady
+        ? [h('div', { class: 'notice' }, icon('check'), h('span', null, 'One payment of ' + S.unlockPrice + '. No subscription, and nobody needs an account. You pay on Stripe\'s secure page.')),
+          err,
+          h('button', { class: 'btn primary big', type: 'button', onclick: pay }, 'Unlock for ' + S.unlockPrice)]
+        : h('div', { class: 'notice warn' }, icon('alert'), h('span', null, 'Whoever runs this site can unlock it. You can still edit or remove things to make room.')));
+  }
+  // After paying, Stripe sends the visitor back with ?unlocked=1. The unlock itself arrives
+  // separately (Stripe tells the server), so wait a few seconds for it to land.
+  async function finishUnlock() {
+    if (!/[?&]unlocked=1/.test(location.search)) return;
+    history.replaceState(null, '', location.pathname);
+    for (let i = 0; i < 8; i++) {
+      S.plan = await S.store.planGet().catch(() => S.plan);
+      if (!S.plan || S.plan.unlocked) { toast('Thank you! Every list here is now unlimited.'); render(); return; }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    toast('Your payment went through. The unlock is taking a moment; refresh the page shortly.');
+  }
+
   function itemDialog(existing, list) {
     const editable = S.data.lists.filter((l) => S.adminPass || (ownsList(l) && S.pins[S.viewer]));
     const it = existing || {};
@@ -807,6 +857,7 @@
         rowFor('Someone else', h('span', { class: 'avatar' }, icon('person')), () => enterAs('guest'))),
       h('div', { class: 'entry-foot' },
         h('div', { class: 'notice' }, icon('hidden'), h('span', null, 'People with a list never see what has been bought for them.')),
+        S.santaReady ? h('a', { class: 'linkbtn', href: '/santa' }, icon('gift'), 'Secret Santa') : null,
         h('button', { class: 'linkbtn', type: 'button', onclick: () => (S.adminPass ? openSettings() : adminDialog()) }, icon('lock'), 'Settings (passcode)')));
   }
 
@@ -942,16 +993,20 @@
   }
   // Switches between the wish lists and the viewer's own Giving list (which needs their PIN).
   function nav() {
-    if (!S.trackerReady || S.viewer === 'guest') return null;
+    if ((!S.trackerReady && !S.homeReady) || S.viewer === 'guest' || !person(S.viewer)) return null;
     const openTracker = async () => { if (await TK.load()) { S.screen = 'tracker'; S.editing = false; } };
     const go = async (screen) => {
       if (screen === S.screen) return;
       if (screen === 'list') { S.screen = 'list'; render(); return; }
+      if (screen === 'home') { await goHome(); render(); return; }
       if (!S.pins[S.viewer]) { pinDialog(openTracker); return; }
       await openTracker(); render();
     };
     const tab = (screen, glyph, label) => h('button', { class: 'nav-btn', type: 'button', 'aria-pressed': String(S.screen === screen), onclick: () => go(screen) }, icon(glyph), label);
-    return h('div', { class: 'nav', role: 'group', 'aria-label': 'Section' }, tab('list', 'gift', 'Wish lists'), tab('tracker', 'check', "Gifts I'm giving"));
+    return h('div', { class: 'nav', role: 'group', 'aria-label': 'Section' },
+      S.homeReady ? tab('home', 'spark', 'Home') : null,
+      tab('list', 'gift', 'Wish lists'),
+      S.trackerReady ? tab('tracker', 'check', S.homeReady ? 'Giving' : "Gifts I'm giving") : null);
   }
 
   function listScreen() {
@@ -967,9 +1022,11 @@
       demoBar(), head, listSwitcher(),
       list.occasion ? h('div', { class: 'small muted', style: 'padding:0 4px' }, 'For ' + list.occasion) : null,
       mine ? h('div', { class: 'notice' }, icon('hidden'), h('span', null, "This is your list, so we're hiding what has been bought.")) : null,
+      editing && freeLimit() !== null ? h('div', { class: 'small muted', style: 'padding:0 4px' },
+        Math.min(items.length, freeLimit()) + ' of ' + freeLimit() + ' free things used on this list.') : null,
       canUnlock ? (editing
         ? h('div', { class: 'row' },
-          h('button', { class: 'btn dashed grow', type: 'button', onclick: () => itemDialog(null, list) }, icon('plus'), 'Add an item'),
+          h('button', { class: 'btn dashed grow', type: 'button', onclick: () => (listIsFull(list) ? unlockDialog() : itemDialog(null, list)) }, icon('plus'), 'Add an item'),
           S.wishReady ? h('button', { class: 'btn', type: 'button', onclick: () => occasionDialog(list) }, 'Occasion') : null,
           h('button', { class: 'btn', type: 'button', onclick: () => { S.editing = false; render(); } }, 'Done'))
         : h('button', { class: 'btn', type: 'button', onclick: () => { if (authFor(list)) { S.editing = true; render(); } else pinDialog(); } },
@@ -1095,7 +1152,10 @@
   function render() {
     const keep = document.activeElement && document.activeElement.id;
     if (S.screen === 'tracker' && !S.tracker) S.screen = 'list';
-    const screen = S.screen === 'settings' && S.draft ? settingsScreen()
+    if (S.screen === 'home' && (!S.viewer || S.viewer === 'guest' || !S.homeReady)) S.screen = S.viewer ? 'list' : 'entry';
+    const screen = S.route ? SA.screen()
+      : S.screen === 'home' ? HM.screen()
+      : S.screen === 'settings' && S.draft ? settingsScreen()
       : S.screen === 'tracker' && S.viewer && S.viewer !== 'guest' && S.tracker ? TK.screen()
       : (S.screen === 'list' || S.screen === 'tracker') && S.viewer ? listScreen() : entryScreen();
     $app.textContent = '';
@@ -1113,21 +1173,37 @@
     } catch (e) { /* no server (for example, opened as a file): stay in demo mode */ }
     S.demo = !(cfg.mode === 'live' && cfg.supabaseUrl && cfg.supabaseAnonKey);
     S.smartFillReady = !!cfg.smartFill;
+    S.unlockReady = !!cfg.unlock; S.unlockPrice = cfg.unlockPrice || '$5';
     S.store = S.demo ? demoStore() : liveStore(cfg);
+    // An address like /2026-doggos is a Secret Santa; / is the wish lists and gift tracker.
+    S.route = SA.slugFromAddress();
+    window.addEventListener('popstate', async () => {
+      S.route = SA.slugFromAddress();
+      if (!S.route) { location.reload(); return; }
+      closeModal(); try { await SA.onPop(); render(); } catch (e) { /* stay on the current screen */ }
+    });
     try {
-      [S.trackerReady] = await Promise.all([S.store.trackerReady(), refresh()]);
+      if (S.route) await SA.load();
+      else [S.trackerReady, S.santaReady, S.homeReady, S.plan] = await Promise.all([S.store.trackerReady(), S.store.santaReady(), S.store.homeReady(), S.store.planGet(), refresh()]);
     } catch (e) {
       $app.textContent = '';
       $app.append(h('p', { class: 'empty' }, "Couldn't load the lists. Refresh the page to try again."));
       return;
     }
     S.screen = S.viewer ? 'list' : 'entry';
+    if (!S.route && S.viewer) { S.listId = S.listId || defaultList(); await goHome(); }
     render();
+    if (!S.route) finishUnlock();
     // Pick up other people's ticks without a manual refresh.
     setInterval(async () => {
-      if ((S.screen !== 'list' && S.screen !== 'tracker') || $modal.firstChild || S.editing || document.hidden) return;
+      if (S.route) {
+        if ($modal.firstChild || document.hidden || (document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) return;
+        try { await SA.poll(); } catch (e) { /* try again next time */ }
+        return;
+      }
+      if ((S.screen !== 'list' && S.screen !== 'tracker' && S.screen !== 'home') || $modal.firstChild || S.editing || document.hidden) return;
       if (document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) return;
-      try { await refresh(); if (S.screen === 'tracker') await TK.load(); render(); } catch (e) { /* try again next time */ }
+      try { await refresh(); if (S.screen === 'tracker') await TK.load(); if (S.screen === 'home') await HM.load(); render(); } catch (e) { /* try again next time */ }
     }, 30000);
     let lastWidth = window.innerWidth;
     window.addEventListener('resize', () => {
@@ -1143,5 +1219,15 @@
     person, refresh, render, smartFill, demoBar, topbar, nav, STATUS_TEXT
   };
   const TK = window.GLTracker(GL);
+  const SA = window.GLSanta(GL);
+  const HM = window.GLHome(GL, TK);
+  GL.feedNote = HM.feedNote;
+  GL.pinDialog = pinDialog;
+  GL.openList = (id) => { S.listId = id; S.screen = 'list'; S.editing = false; render(); window.scrollTo(0, 0); };
+  // Opens the viewer's Giving list, on one occasion if given. Asks for the PIN first if needed.
+  GL.openTracker = (occasionId) => {
+    const open = async () => { if (await TK.load()) { if (occasionId) TK.setOccasion(occasionId); S.screen = 'tracker'; S.editing = false; } };
+    if (!S.pins[S.viewer]) pinDialog(open); else open().then(() => { render(); window.scrollTo(0, 0); });
+  };
   start();
 })();
